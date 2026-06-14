@@ -1,0 +1,130 @@
+"""Real A2A over HTTP.
+
+Unlike test_flow.py (which exercises the in-process registry), this boots the
+specialist agents as actual uvicorn servers and drives them through the genuine
+A2A client + JSON-RPC protocol. This is the path the docker-compose mesh uses,
+and the one that was completely non-functional in v1.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def _serve(app, port: int) -> None:
+    import uvicorn
+
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    server.install_signal_handlers = lambda: None  # off the main thread
+    server.run()
+
+
+def _wait_health(port: int, timeout: float = 20.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if httpx.get(f"http://127.0.0.1:{port}/health", timeout=1).status_code == 200:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return False
+
+
+@pytest.fixture(scope="module")
+def http_mesh(seeded_db):
+    """Boot billing + order + knowledge as real A2A HTTP servers on free ports.
+
+    Saves/restores env + cached settings so the (in-process) tests around it are
+    unaffected.
+    """
+    from shared.config import get_settings
+
+    keys = ("A2A_MODE", "MCP_MODE", "LLM_PROVIDER",
+            "BILLING_URL", "ORDER_URL", "KNOWLEDGE_URL")
+    saved = {k: os.environ.get(k) for k in keys}
+
+    bport, oport, kport = _free_port(), _free_port(), _free_port()
+    os.environ.update({
+        "A2A_MODE": "http", "MCP_MODE": "inproc", "LLM_PROVIDER": "mock",
+        "BILLING_URL": f"http://127.0.0.1:{bport}",
+        "ORDER_URL": f"http://127.0.0.1:{oport}",
+        "KNOWLEDGE_URL": f"http://127.0.0.1:{kport}",
+    })
+    get_settings.cache_clear()
+    import agents.front_desk.discovery as disc
+    disc._INDEX = None  # force re-discovery over http
+
+    # build apps AFTER env is set — cards read their URL from settings
+    from shared.a2a_common import make_app
+    from agents.billing.card import card as bcard
+    from agents.billing.agent import handle as bhandle
+    from agents.order.card import card as ocard
+    from agents.order.agent import handle as ohandle
+    from agents.knowledge.card import card as kcard
+    from agents.knowledge.agent import handle as khandle
+
+    servers = [
+        (make_app(bcard(), bhandle), bport),
+        (make_app(ocard(), ohandle), oport),
+        (make_app(kcard(), khandle), kport),
+    ]
+    for app, port in servers:
+        threading.Thread(target=_serve, args=(app, port), daemon=True).start()
+    for _, port in servers:
+        assert _wait_health(port), f"agent on port {port} never became healthy"
+
+    yield {"billing": bport, "order": oport, "knowledge": kport}
+
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    get_settings.cache_clear()
+    disc._INDEX = None
+
+
+@pytest.mark.asyncio
+async def test_knowledge_round_trip_over_http(http_mesh):
+    """A genuine client->server A2A call returns a completed task + artifact."""
+    from shared.a2a_common import call_peer_http
+    from shared.config import get_settings
+
+    res = await call_peer_http(get_settings().knowledge_url,
+                               "what is your return policy?", "ctx-kn")
+    assert res.state == "completed"
+    assert res.artifact and res.artifact.get("sources")
+
+
+@pytest.mark.asyncio
+async def test_flagship_double_charge_over_http(http_mesh):
+    """Flagship: parallel billing+order fan-out, INPUT_REQUIRED pause, then resume
+    with the card digits — all over the wire (context_id must survive the hop)."""
+    from agents.front_desk.agent import handle_customer, _MEM
+
+    ctx = "http-flagship"
+    _MEM.pop(ctx, None)
+
+    t1 = await handle_customer(
+        "I was charged twice for order #4521 and it still hasn't shipped.", ctx)
+    assert t1["waiting_on"] == "billing"
+    assert "last 4 digits" in t1["reply"].lower()
+
+    t2 = await handle_customer("sure, it's 4242", ctx)
+    assert not t2.get("waiting_on")
+    assert ("refund" in t2["reply"].lower()) or ("4242" in t2["reply"])
