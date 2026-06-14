@@ -11,9 +11,14 @@ Dual transport:
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Awaitable, Callable
 
+import structlog
+
 from shared.schemas import DelegationResult
+
+logger = structlog.get_logger("a2a")
 
 # A handler turns a customer/peer message into a DelegationResult.
 Handler = Callable[[str, str], Awaitable[DelegationResult]]
@@ -38,8 +43,12 @@ def clear_registry() -> None:
 def build_card(name: str, description: str, url: str, skills: list[dict],
                version: str = "1.0.0"):
     """skills = [{"id","name","description","tags":[...]}]."""
-    from a2a.types import AgentCard, AgentSkill, AgentCapabilities
+    from a2a.types import AgentCard, AgentSkill, AgentCapabilities, AgentInterface
+    from a2a.utils.constants import TransportProtocol
 
+    # WHY: in a2a-sdk 1.1.0 (protobuf) AgentCard has NO top-level `url`; the
+    # endpoint lives in supported_interfaces. Without this the client raises
+    # "no compatible transports found." JSONRPC is the transport make_app mounts.
     return AgentCard(
         name=name,
         description=description,
@@ -47,6 +56,9 @@ def build_card(name: str, description: str, url: str, skills: list[dict],
         capabilities=AgentCapabilities(streaming=True, push_notifications=False),
         default_input_modes=["text/plain"],
         default_output_modes=["text/plain", "application/json"],
+        supported_interfaces=[
+            AgentInterface(protocol_binding=TransportProtocol.JSONRPC, url=url),
+        ],
         skills=[
             AgentSkill(id=s["id"], name=s["name"], description=s["description"],
                        tags=s.get("tags", []))
@@ -63,14 +75,32 @@ def make_executor(handler: Handler):
     from a2a.server.agent_execution import AgentExecutor, RequestContext
     from a2a.server.events import EventQueue
     from a2a.server.tasks import TaskUpdater
-    from a2a.helpers.proto_helpers import new_text_part
+    from a2a.helpers.proto_helpers import new_text_part, new_task
+    from a2a.types import TaskState
 
     class _Exec(AgentExecutor):
         async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
             up = TaskUpdater(event_queue, context.task_id, context.context_id)
+            # WHY: the protocol requires an actual Task to be enqueued before any
+            # status-update event (submit()/start_work() only emit status events).
+            # Enqueue the Task first for a brand-new request; on resume it exists.
+            if context.current_task is None:
+                await event_queue.enqueue_event(new_task(
+                    context.task_id, context.context_id, TaskState.TASK_STATE_SUBMITTED))
             await up.start_work()
             text = context.get_user_input()
-            result = await handler(text, context.context_id or "")
+            try:
+                result = await handler(text, context.context_id or "")
+            except Exception:
+                # WHY: never leak a stack trace across the A2A boundary
+                # (architecture rule). Map to FAILED with a human-readable message.
+                logger.exception("handler_error", task_id=context.task_id,
+                                 context_id=context.context_id)
+                await up.failed(up.new_agent_message([new_text_part(
+                    "This department hit an internal error and could not complete "
+                    "the request. Please try again shortly."
+                )]))
+                return
 
             if result.artifact is not None:
                 await up.add_artifact(
@@ -133,33 +163,61 @@ async def call_peer_http(base_url: str, text: str, context_id: str) -> Delegatio
     from a2a.helpers.proto_helpers import new_text_part, get_text_parts
 
     client = await create_client(base_url, ClientConfig(streaming=True))
-    req = SendMessageRequest(
-        message=Message(role=Role.ROLE_USER, parts=[new_text_part(text)])
-    )
+    # WHY: carry context_id over the wire so a peer (e.g. Billing) can resume a
+    # multi-turn negotiation. Without this the server starts a fresh context per
+    # message and INPUT_REQUIRED can never be answered.
+    msg = Message(message_id=uuid.uuid4().hex, role=Role.ROLE_USER,
+                  parts=[new_text_part(text)])
+    if context_id:
+        msg.context_id = context_id
+    req = SendMessageRequest(message=msg)
+
+    from a2a.types import TaskState
+    state_map = {
+        TaskState.TASK_STATE_COMPLETED: "completed",
+        TaskState.TASK_STATE_INPUT_REQUIRED: "input_required",
+        TaskState.TASK_STATE_REJECTED: "rejected",
+        TaskState.TASK_STATE_FAILED: "failed",
+    }
 
     state, last_text, artifact = "failed", "", None
-    async for resp in await client.send_message(req):
-        # StreamResponse aggregates task/status/artifact updates; inspect fields.
-        task = getattr(resp, "task", None)
-        if task is not None and task.HasField("status"):
-            from a2a.types import TaskState
-            st = task.status.state
-            mapping = {
-                TaskState.TASK_STATE_COMPLETED: "completed",
-                TaskState.TASK_STATE_INPUT_REQUIRED: "input_required",
-                TaskState.TASK_STATE_REJECTED: "rejected",
-                TaskState.TASK_STATE_FAILED: "failed",
-            }
-            state = mapping.get(st, state)
-            if task.status.HasField("message"):
-                parts = get_text_parts(task.status.message.parts)
-                if parts:
-                    last_text = parts[-1]
-            for art in task.artifacts:
-                txt = get_text_parts(art.parts)
-                if txt:
-                    try:
-                        artifact = json.loads(txt[0])
-                    except Exception:
-                        artifact = {"text": txt[0]}
+
+    def _apply_status(status) -> None:
+        nonlocal state, last_text
+        mapped = state_map.get(status.state)
+        if mapped:
+            state = mapped
+        if status.HasField("message"):
+            parts = get_text_parts(status.message.parts)
+            if parts:
+                last_text = parts[-1]
+
+    def _apply_artifact(parts) -> None:
+        nonlocal artifact
+        txt = get_text_parts(parts)
+        if txt:
+            try:
+                artifact = json.loads(txt[0])
+            except Exception:
+                artifact = {"text": txt[0]}
+
+    # WHY: the server streams a sequence of StreamResponse events (a oneof of
+    # status_update / artifact_update / task / message). v1 only inspected `task`,
+    # so it parsed nothing from a real stream. Handle every variant.
+    async for resp in client.send_message(req):
+        which = resp.WhichOneof("payload")
+        if which == "status_update":
+            _apply_status(resp.status_update.status)
+        elif which == "artifact_update":
+            _apply_artifact(resp.artifact_update.artifact.parts)
+        elif which == "task":
+            if resp.task.HasField("status"):
+                _apply_status(resp.task.status)
+            for art in resp.task.artifacts:
+                _apply_artifact(art.parts)
+        elif which == "message":
+            parts = get_text_parts(resp.message.parts)
+            if parts:
+                last_text = parts[-1]
+
     return DelegationResult(agent=base_url, state=state, text=last_text, artifact=artifact)

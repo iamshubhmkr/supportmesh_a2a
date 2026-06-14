@@ -40,7 +40,12 @@ async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
     if s.a2a_mode == "http":
         url = {"billing": s.billing_url, "order": s.order_url,
                "knowledge": s.knowledge_url}[dept]
-        return await call_peer_http(url, text, context_id)
+        res = await call_peer_http(url, text, context_id)
+        # WHY: call_peer_http labels the result with the peer URL; normalize to the
+        # department name so collate()/resume can key on it (the resume path looks
+        # up `waiting_on` in the dept->url map above).
+        res.agent = dept
+        return res
     handler = get_peer(dept)
     if handler is None:
         return DelegationResult(agent=dept, state="failed", text=f"{dept} unavailable")
