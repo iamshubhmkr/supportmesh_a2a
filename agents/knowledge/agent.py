@@ -8,6 +8,7 @@ from shared.a2a_common import register_peer
 from shared.llm_client import LLMClient
 from shared.schemas import DelegationResult
 from agents.knowledge.rag import build_retriever
+from agents.knowledge.card import card as _card
 
 _retriever = None
 
@@ -40,4 +41,4 @@ async def handle(text: str, context_id: str) -> DelegationResult:
     )
 
 
-register_peer("knowledge", handle)
+register_peer("knowledge", handle, _card())

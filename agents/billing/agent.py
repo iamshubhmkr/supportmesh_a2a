@@ -23,6 +23,7 @@ from shared.config import get_settings
 from shared.llm_client import LLMClient
 from shared.schemas import DelegationResult
 from agents.billing import mcp_server as tools
+from agents.billing.card import card as _card
 
 # Billing's private conversation memory (per customer context).
 _MEM: dict[str, dict] = {}
@@ -173,4 +174,4 @@ async def handle(text: str, context_id: str) -> DelegationResult:
     return result
 
 
-register_peer("billing", handle)
+register_peer("billing", handle, _card())

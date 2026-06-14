@@ -36,3 +36,41 @@ async def test_order_status_only():
 async def test_policy_question_routes_to_knowledge():
     res = await handle_customer("what is your return policy?", "case-3")
     assert "knowledge" in res["departments"]
+
+
+@pytest.mark.asyncio
+async def test_new_department_routable_with_zero_frontdesk_changes():
+    """Register a 5th agent's card and it becomes routable — no Front Desk edits.
+
+    This is the whole point of card-driven discovery: Front Desk routes by matching
+    the message against discovered card tags, and reaches the peer via its card,
+    so adding a department is a registration concern, not a code change.
+    """
+    from shared.a2a_common import build_card, register_peer, _REGISTRY, _CARDS
+    from shared.schemas import DelegationResult
+    import agents.front_desk.discovery as disc
+
+    async def escalations_handle(text, context_id):
+        return DelegationResult(agent="escalations", state="completed",
+                                text="Your case has been escalated to a human supervisor.")
+
+    card = build_card(
+        name="Escalations Agent",
+        description="Escalates unresolved issues to a human supervisor.",
+        url="http://escalations:8009",
+        skills=[{"id": "escalate", "name": "Escalate",
+                 "description": "Escalate a complaint to a human supervisor.",
+                 "tags": ["escalation", "supervisor", "complaint"]}],
+    )
+    try:
+        register_peer("escalations", escalations_handle, card)
+        disc.peer_index(refresh=True)  # re-discover now that a 5th card exists
+
+        res = await handle_customer(
+            "I want to file a complaint and speak to a supervisor", "esc-ctx")
+        assert "escalations" in res["departments"]
+        assert "supervisor" in res["reply"].lower() or "escalat" in res["reply"].lower()
+    finally:
+        _REGISTRY.pop("escalations", None)
+        _CARDS.pop("escalations", None)
+        disc.peer_index(refresh=True)

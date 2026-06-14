@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from shared.config import Settings, get_settings
@@ -104,14 +105,7 @@ def _mock_complete(system: str, messages: list[dict], model_id: str) -> tuple[st
     s_lo = system.lower()
 
     if "classify" in s_lo or "route" in s_lo:
-        depts = []
-        if any(w in lo for w in ("charge", "charged", "refund", "bill", "payment", "money")):
-            depts.append("billing")
-        if any(w in lo for w in ("ship", "order", "deliver", "track", "package", "arrive")):
-            depts.append("order")
-        if any(w in lo for w in ("policy", "return", "warranty", "how do i", "how to")):
-            depts.append("knowledge")
-        out = json.dumps({"departments": depts or ["knowledge"]})
+        out = json.dumps({"departments": _mock_route(lo, system)})
     elif "synthesi" in s_lo or "merge" in s_lo or "final reply" in s_lo:
         out = ("Thanks for reaching out — here's what I found:\n" + last)
     else:
@@ -120,3 +114,41 @@ def _mock_complete(system: str, messages: list[dict], model_id: str) -> tuple[st
     in_tok = (len(system) + len(last)) // 4
     out_tok = len(out) // 4
     return out, in_tok, out_tok
+
+
+def _mock_route(message_lo: str, system: str) -> list[str]:
+    """Deterministic stand-in for LLM routing.
+
+    Reads the capability catalog embedded in the system prompt (the first {...}
+    block — it has no nested braces) and selects departments whose tags appear in
+    the message. This keeps routing genuinely card-driven: a new department with
+    new tags is routable with no code change. Falls back to a small keyword
+    heuristic when no catalog is supplied (e.g. direct unit-test calls).
+    """
+    m = re.search(r"\{[^{}]*\}", system)
+    catalog = {}
+    if m:
+        try:
+            catalog = json.loads(m.group(0))
+        except Exception:
+            catalog = {}
+
+    if catalog:
+        depts: list[str] = []
+        for name, tags in catalog.items():
+            if not isinstance(tags, list):
+                continue
+            if any(len(str(t)) >= 3 and (str(t).lower() in message_lo
+                                         or str(t).lower().rstrip("s") in message_lo)
+                   for t in tags):
+                depts.append(name)
+        return depts
+
+    depts = []
+    if any(w in message_lo for w in ("charge", "charged", "refund", "bill", "payment", "money")):
+        depts.append("billing")
+    if any(w in message_lo for w in ("ship", "order", "deliver", "track", "package", "arrive")):
+        depts.append("order")
+    if any(w in message_lo for w in ("policy", "return", "warranty", "how do i", "how to")):
+        depts.append("knowledge")
+    return depts

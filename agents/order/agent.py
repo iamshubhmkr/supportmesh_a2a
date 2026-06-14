@@ -10,6 +10,7 @@ from shared.a2a_common import register_peer
 from shared.llm_client import LLMClient
 from shared.schemas import DelegationResult
 from agents.order import mcp_server as tools
+from agents.order.card import card as _card
 
 
 class OState(TypedDict, total=False):
@@ -71,4 +72,4 @@ async def handle(text: str, context_id: str) -> DelegationResult:
     return _GRAPH.invoke({"text": text})["result"]
 
 
-register_peer("order", handle)
+register_peer("order", handle, _card())

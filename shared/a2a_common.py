@@ -24,19 +24,30 @@ logger = structlog.get_logger("a2a")
 Handler = Callable[[str, str], Awaitable[DelegationResult]]
 
 # ---- in-process peer registry (a2a_mode=inproc) -----------------------------
+# Holds both the handler and the Agent Card so Front Desk can discover peers the
+# same way in-process as it would over HTTP (read the card, route by its tags).
 _REGISTRY: dict[str, Handler] = {}
+_CARDS: dict[str, object] = {}
 
 
-def register_peer(name: str, handler: Handler) -> None:
+def register_peer(name: str, handler: Handler, card: object | None = None) -> None:
     _REGISTRY[name] = handler
+    if card is not None:
+        _CARDS[name] = card
 
 
 def get_peer(name: str) -> Handler | None:
     return _REGISTRY.get(name)
 
 
+def registered_cards() -> dict[str, object]:
+    """name -> AgentCard for every locally-registered peer (inproc discovery)."""
+    return dict(_CARDS)
+
+
 def clear_registry() -> None:
     _REGISTRY.clear()
+    _CARDS.clear()
 
 
 # ---- Agent Card construction (a2a-sdk 1.1.0, protobuf) ----------------------

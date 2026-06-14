@@ -37,6 +37,19 @@ class Settings(BaseSettings):
     billing_url: str = Field(default="http://billing:8002")
     order_url: str = Field(default="http://order:8003")
     knowledge_url: str = Field(default="http://knowledge:8004")
+    # Extra peers, "name=url,name2=url2" — lets you add a department with NO Front
+    # Desk code change (it discovers the card and routes by its tags).
+    extra_peers: str = Field(default="")
+
+    def peer_endpoints(self) -> dict[str, str]:
+        """department -> base URL for every reachable peer (http mode)."""
+        eps = {"billing": self.billing_url, "order": self.order_url,
+               "knowledge": self.knowledge_url}
+        for item in (p.strip() for p in self.extra_peers.split(",")):
+            if "=" in item:
+                name, url = item.split("=", 1)
+                eps[name.strip()] = url.strip()
+        return eps
 
     # --- Business data ---
     db_path: str = Field(default="data/supportmesh.db")

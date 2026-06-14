@@ -19,7 +19,7 @@ from shared.config import get_settings
 from shared.llm_client import LLMClient
 from shared.schemas import DelegationResult
 from shared.a2a_common import get_peer, call_peer_http
-from agents.front_desk.discovery import peer_tags
+from agents.front_desk.discovery import peer_index, capability_catalog
 
 # Front Desk's own conversation memory (per customer context).
 _MEM: dict[str, dict] = {}
@@ -39,12 +39,14 @@ class FState(TypedDict, total=False):
 async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
     s = get_settings()
     if s.a2a_mode == "http":
-        url = {"billing": s.billing_url, "order": s.order_url,
-               "knowledge": s.knowledge_url}[dept]
+        # WHY: endpoint comes from config-driven discovery, not a hardcoded map, so
+        # a new department is reachable just by adding it to EXTRA_PEERS.
+        url = s.peer_endpoints().get(dept)
+        if not url:
+            return DelegationResult(agent=dept, state="failed", text=f"{dept} unavailable")
         res = await call_peer_http(url, text, context_id)
-        # WHY: call_peer_http labels the result with the peer URL; normalize to the
-        # department name so collate()/resume can key on it (the resume path looks
-        # up `waiting_on` in the dept->url map above).
+        # call_peer_http labels the result with the peer URL; normalize to the
+        # department name so collate()/resume can key on it.
         res.agent = dept
         return res
     handler = get_peer(dept)
@@ -59,12 +61,19 @@ async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
 
 
 def classify(state: FState) -> FState:
-    """Map the customer's message to departments using LLM + card tags."""
+    """Route the message to departments by matching it against discovered card tags.
+
+    The capability catalog is built from whatever cards are reachable — Front Desk
+    has no built-in knowledge of which department does what. Add a peer's card and
+    it becomes routable here with no code change. (Demo this in interviews.)
+    """
+    index = peer_index()
+    catalog = capability_catalog()
     llm = LLMClient(agent="front_desk")
-    available = peer_tags()
     raw = llm.complete(
-        system=("Classify which departments a support message needs. Respond as JSON "
-                '{"departments": [..]} using only: billing, order, knowledge.'),
+        system=("Route a customer support message to the departments that should handle it. "
+                "Departments and their capability tags: " + json.dumps(catalog)
+                + ' Respond as JSON {"departments": [names]} using only those department keys.'),
         messages=[{"role": "user", "text": state["text"]}],
         tier="fast",
     )
@@ -72,8 +81,10 @@ def classify(state: FState) -> FState:
         depts = json.loads(raw).get("departments", [])
     except Exception:
         depts = []
-    # keep only departments we can actually reach (discovered via cards)
-    depts = [d for d in depts if d in available] or ["knowledge"]
+    # keep only departments we actually discovered; fall back to a knowledge-style peer
+    depts = [d for d in depts if d in index]
+    if not depts:
+        depts = ["knowledge"] if "knowledge" in index else list(index)[:1]
     return {"departments": depts}
 
 
