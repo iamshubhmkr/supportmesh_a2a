@@ -1,7 +1,7 @@
-.PHONY: install seed up infra down test itest e2e costs ui demo fmt
+.PHONY: install seed up infra down test itest e2e smoke costs ui demo fmt
 
-install:
-	pip install -r requirements.txt
+install:       ## local dev env: all agents + UI + tests + evals
+	pip install -r requirements-dev.txt
 
 seed:
 	PYTHONPATH=. python data/seed_db.py
@@ -23,6 +23,9 @@ itest:         ## in-process multi-agent integration tests
 
 e2e:           ## scenario harness (respects LLM_PROVIDER; mock by default)
 	PYTHONPATH=. python evals/run_e2e.py
+
+smoke:         ## one real Bedrock Converse call to prove the paid path (needs AWS creds)
+	PYTHONPATH=. python scripts/bedrock_smoke.py
 
 costs:         ## per-agent spend from Redis (requires running redis)
 	PYTHONPATH=. python -c "import redis; from shared.config import get_settings; from shared.costs import CostTracker; r=redis.from_url(get_settings().redis_url); t=CostTracker(r); [print(f'{k:12} calls={v.calls} in={v.in_tokens} out={v.out_tokens} usd={v.usd:.4f}') for k,v in t.report().items()]"

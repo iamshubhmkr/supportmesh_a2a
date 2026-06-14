@@ -45,6 +45,29 @@ You said some jargon may not fit — here's my judgment, so we're aligned before
 ---
 
 ## Iteration 0 — Make the real paths actually run 🟢🔧
+
+> **STATUS: ✅ DONE** (branch `iteration-0`). The HTTP A2A path — completely
+> non-functional in v1 — now works end-to-end and is covered by tests. Standing up
+> a real dev environment (`a2a-sdk==1.1.0` installs and all imports verify) exposed
+> **five** distinct bugs that made the wire path impossible, none catchable by the
+> inproc tests:
+> 1. Cards declared **no transport** → client raised `no compatible transports found`. Fixed by populating `supported_interfaces` (JSONRPC) from the previously-ignored `url`.
+> 2. `context_id` was **never sent** on the outgoing Message → multi-turn resume impossible. Now propagated.
+> 3. `await client.send_message(req)` — it's an **async generator**, not awaitable.
+> 4. Stream parsing only handled `task`, ignoring `status_update`/`artifact_update` → it parsed nothing from a real stream. Now handles all four `StreamResponse` variants.
+> 5. Executor emitted a status update **before enqueuing the Task** → `Agent should enqueue Task before TaskStatusUpdateEvent`. Now enqueues `new_task(...)` first.
+>
+> Also found & fixed along the way: `pytest -m unit/integration` selected **zero**
+> tests (markers defined but never applied); the shared seeded DB leaked refunds
+> across tests (now reseeded per test); compose `env_file: .env` was **required** and
+> would have failed `make up` (now optional); no `.dockerignore` baked the local DB
+> into images. Proven: lean billing image builds in ~48s (no torch), seeds its DB on
+> start, and answers a real A2A call from the host. `requirements.txt` extra
+> `[fastapi]` is correct for 1.1.0 (CLAUDE.md's `[http-server]` note is stale — fix in P8).
+>
+> **Remaining for full exit:** run `make smoke` against real AWS creds (script ready,
+> no creds in this env), and a full `docker compose up` of all five services.
+
 **Goal:** `docker compose up` brings up a mesh that resolves the flagship scenario over
 **real A2A HTTP**, with one **real Bedrock** call proven to work. Nothing past this is
 trustworthy until it's done.
@@ -185,16 +208,19 @@ restarts, and a budget breaker that actually works.
 ## Consolidated improvement backlog (every pointer, mapped to its iteration)
 
 **Correctness / blocking**
-- [ ] Containers never seed the DB → Billing/Order crash — *It 0*
-- [ ] `call_peer_http` drops `context_id` → no multi-turn resume over wire — *It 0*
-- [ ] Resume bug: `agent=base_url` used as dept key → KeyError — *It 0*
-- [ ] Handler exceptions leak across A2A boundary (no try/except in executor) — *It 0*
+- [x] Containers never seed the DB → Billing/Order crash — *It 0 (seed entrypoint)*
+- [x] `call_peer_http` drops `context_id` → no multi-turn resume over wire — *It 0*
+- [x] Resume bug: `agent=base_url` used as dept key → KeyError — *It 0*
+- [x] Handler exceptions leak across A2A boundary (no try/except in executor) — *It 0*
+- [x] Cards declared no transport interface → `no compatible transports found` — *It 0*
+- [x] `await client.send_message` (async generator) + stream parsed only `task` — *It 0*
+- [x] Executor emitted status before enqueuing the Task — *It 0*
 - [ ] Parallel merge loses the Order result when Billing pauses — *It 1*
 
 **Protocols (the learning core)**
 - [ ] No MCP client exists; `mcp_mode` never read — *It 2*
-- [ ] A2A HTTP path untested end-to-end — *It 0 (test) + It 1 (depth)*
-- [ ] Bedrock never run by default; structured tool-use not used — *It 0 + It 1*
+- [x] A2A HTTP path untested end-to-end — *It 0: real client→server + flagship test*
+- [~] Bedrock never run by default; structured tool-use not used — *It 0: smoke script ready (run w/ creds); tool-use in It 1*
 
 **Agent internals**
 - [ ] Graphs are hand-rolled; no ReAct / `interrupt()` / checkpointer — *It 3*
@@ -214,8 +240,11 @@ restarts, and a budget breaker that actually works.
 **Smaller polish**
 - [ ] Cache key ignores `temperature`/`max_tokens` — *It 1*
 - [ ] ChromaDB is ephemeral + silent TF-IDF fallback (no log) — *It 5*
-- [ ] No agent healthchecks / readiness gating in compose — *It 0*
-- [ ] `requirements.txt` extra `[fastapi]` vs CLAUDE.md `[http-server]` — *It 0*
+- [x] No agent healthchecks / readiness gating in compose — *It 0*
+- [x] `requirements.txt` extra: `[fastapi]` confirmed correct for 1.1.0 (CLAUDE.md note stale) — *It 0*
+- [x] `pytest -m unit/integration` selected zero tests (markers never applied) — *It 0*
+- [x] Shared seeded DB leaked refunds across tests (now reseeded per test) — *It 0*
+- [x] compose `env_file: .env` was required → `make up` would fail without it — *It 0*
 - [ ] Blocking boto3 / sync Redis / `graph.invoke` inside async handlers — *It 3/4*
 - [ ] Duplicate detection keys on amount only — *It 1 (optional)*
 

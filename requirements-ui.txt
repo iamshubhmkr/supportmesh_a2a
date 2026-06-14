@@ -1,0 +1,4 @@
+# Streamlit demo UI. In docker it talks to Front Desk over HTTP, so it only
+# needs a web client, not the agent runtime.
+streamlit>=1.34
+httpx>=0.27

@@ -35,37 +35,60 @@ services:
 
   knowledge:
     build: { context: ., dockerfile: agents/knowledge/Dockerfile }
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false   # mock-mode defaults work with no .env; add one for real Bedrock
     environment:
       A2A_MODE: http
       REDIS_URL: redis://redis:6379/0
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on: { redis: { condition: service_healthy } }
     ports: ["8004:8004"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   billing:
     build: { context: ., dockerfile: agents/billing/Dockerfile }
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false   # mock-mode defaults work with no .env; add one for real Bedrock
     environment:
       A2A_MODE: http
       REDIS_URL: redis://redis:6379/0
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on: { redis: { condition: service_healthy } }
     ports: ["8002:8002"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   order:
     build: { context: ., dockerfile: agents/order/Dockerfile }
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false   # mock-mode defaults work with no .env; add one for real Bedrock
     environment:
       A2A_MODE: http
       REDIS_URL: redis://redis:6379/0
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on: { redis: { condition: service_healthy } }
     ports: ["8003:8003"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   front_desk:
     build: { context: ., dockerfile: agents/front_desk/Dockerfile }
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false   # mock-mode defaults work with no .env; add one for real Bedrock
     environment:
       A2A_MODE: http
       REDIS_URL: redis://redis:6379/0
@@ -73,7 +96,10 @@ services:
       ORDER_URL: http://order:8003
       KNOWLEDGE_URL: http://knowledge:8004
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
-    depends_on: [billing, order, knowledge]
+    depends_on:
+      billing: { condition: service_healthy }
+      order: { condition: service_healthy }
+      knowledge: { condition: service_healthy }
     ports: ["8001:8001"]
 
   ui:

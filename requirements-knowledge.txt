@@ -1,0 +1,5 @@
+# Knowledge agent = base runtime + local RAG.
+# Embeddings are local sentence-transformers — never Bedrock Titan (cost doctrine).
+-r requirements.txt
+chromadb>=0.5
+sentence-transformers>=2.7
