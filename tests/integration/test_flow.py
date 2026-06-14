@@ -15,10 +15,14 @@ async def test_double_charge_scenario_negotiates_then_refunds():
     assert turn1["waiting_on"] == "billing"            # billing paused for verification
     assert "last 4 digits" in turn1["reply"].lower()
 
-    # turn 2: customer provides the card digits -> refund completes
+    # turn 1 reply already carries the Order status alongside Billing's question
+    assert "headphones" in turn1["reply"].lower()
+
+    # turn 2: customer provides the card digits -> refund completes, merged with ETA
     turn2 = await handle_customer("sure, it's 4242", ctx)
     assert turn2.get("waiting_on") in (None, "")
     assert "refund" in turn2["reply"].lower() or "4242" in turn2["reply"]
+    assert "headphones" in turn2["reply"].lower()   # order info merged into final reply
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,7 @@ class FState(TypedDict, total=False):
     results: list[DelegationResult]
     reply: str
     waiting_on: str | None
+    prior_results: list[dict]   # completed peers carried across an input_required pause
 
 
 # ---- delegation (dual transport) -------------------------------------------
@@ -83,23 +84,40 @@ async def delegate(state: FState) -> FState:
     return {"results": list(results)}
 
 
-def collate(state: FState) -> FState:
-    """Merge specialist outputs into one customer-facing reply. If any peer needs
-    input, ask the customer that question and mark who we're waiting on."""
-    results = state["results"]
-    waiting = next((r for r in results if r.state == "input_required"), None)
-    if waiting is not None:
-        return {"reply": waiting.text, "waiting_on": waiting.agent}
+def _synthesize(results: list[DelegationResult]) -> str:
+    """Merge completed specialist findings into one empathetic reply.
 
+    INTERVIEW NOTE: this is the one place we spend Sonnet — merging independent
+    department answers into a single coherent reply is the actual reasoning step.
+    """
     llm = LLMClient(agent="front_desk")
     bundle = "\n".join(f"- {r.agent}: {r.text}" for r in results if r.text)
-    reply = llm.complete(
+    return llm.complete(
         system="Synthesize a single empathetic support reply (final reply) from these "
                "department findings. Be concise and concrete.",
         messages=[{"role": "user", "text": bundle}],
-        tier="reasoning",  # the one place we pay for Sonnet — merging matters
+        tier="reasoning",
     )
-    return {"reply": reply, "waiting_on": None}
+
+
+def collate(state: FState) -> FState:
+    """Merge specialist outputs into one customer-facing reply.
+
+    If a peer needs input, surface its question AND whatever the other peers have
+    already resolved, and remember those completed results so they can be merged
+    into the final reply once the customer answers (the flagship: Order's ETA must
+    survive Billing's verification pause)."""
+    results = state["results"]
+    waiting = next((r for r in results if r.state == "input_required"), None)
+    if waiting is not None:
+        done = [r for r in results if r.state == "completed" and r.text]
+        # WHY: don't throw away a peer that already answered just because another
+        # peer paused. Show both now; merge fully on resume.
+        parts = [r.text for r in done] + [waiting.text]
+        return {"reply": "\n\n".join(parts), "waiting_on": waiting.agent,
+                "prior_results": [r.model_dump() for r in done]}
+
+    return {"reply": _synthesize(results), "waiting_on": None, "prior_results": []}
 
 
 def _build_graph():
@@ -123,18 +141,28 @@ async def handle_customer(text: str, context_id: str) -> dict:
     """Entry point for the UI / customer-facing A2A server."""
     mem = _MEM.setdefault(context_id, {})
 
-    # Resume: if a peer was waiting for input, route this turn straight to it.
+    # Resume: a peer was waiting for input — route this turn straight back to it,
+    # then merge its result with whatever the other peers resolved last turn.
     if mem.get("waiting_on"):
         dept = mem["waiting_on"]
         result = await _delegate(dept, text, context_id)
         if result.state == "input_required":
-            mem["waiting_on"] = dept
-            return {"reply": result.text, "waiting_on": dept}
+            mem["waiting_on"] = dept   # still waiting (e.g. the digits didn't match)
+            return {"reply": result.text, "waiting_on": dept,
+                    "results": [result.model_dump()]}
+        prior = [DelegationResult(**d) for d in mem.get("prior_results", [])]
+        merged = prior + [result]
         mem["waiting_on"] = None
-        return {"reply": result.text, "results": [result.model_dump()]}
+        mem["prior_results"] = []
+        return {
+            "reply": _synthesize(merged),
+            "results": [r.model_dump() for r in merged],
+            "waiting_on": None,
+        }
 
     out = await _GRAPH.ainvoke({"text": text, "context_id": context_id})
     mem["waiting_on"] = out.get("waiting_on")
+    mem["prior_results"] = out.get("prior_results", [])
     return {
         "reply": out["reply"],
         "departments": out.get("departments", []),

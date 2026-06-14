@@ -124,7 +124,11 @@ async def test_flagship_double_charge_over_http(http_mesh):
         "I was charged twice for order #4521 and it still hasn't shipped.", ctx)
     assert t1["waiting_on"] == "billing"
     assert "last 4 digits" in t1["reply"].lower()
+    # Order resolved in the same fan-out: its info must NOT be dropped while Billing pauses
+    assert "headphones" in t1["reply"].lower()
 
     t2 = await handle_customer("sure, it's 4242", ctx)
     assert not t2.get("waiting_on")
+    # final reply merges BOTH the refund (billing) and the order status (order)
     assert ("refund" in t2["reply"].lower()) or ("4242" in t2["reply"])
+    assert "headphones" in t2["reply"].lower()
