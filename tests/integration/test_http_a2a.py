@@ -112,6 +112,23 @@ async def test_knowledge_round_trip_over_http(http_mesh):
 
 
 @pytest.mark.asyncio
+async def test_stream_emits_intermediate_lifecycle_states(http_mesh):
+    """We genuinely consume the A2A event stream, not a single response: a task
+    passes through working before reaching a terminal state, and on_event fires."""
+    from shared.a2a_common import call_peer_http
+    from shared.config import get_settings
+
+    seen: list[dict] = []
+    res = await call_peer_http(get_settings().knowledge_url,
+                               "what is your return policy?", "ctx-stream",
+                               on_event=seen.append)
+    assert res.state == "completed"
+    assert "working" in res.events          # intermediate state observed over the wire
+    assert res.events[-1] == "completed"    # terminal arrives last
+    assert any(e.get("state") == "working" for e in seen)  # callback fired live
+
+
+@pytest.mark.asyncio
 async def test_flagship_double_charge_over_http(http_mesh):
     """Flagship: parallel billing+order fan-out, INPUT_REQUIRED pause, then resume
     with the card digits — all over the wire (context_id must survive the hop)."""

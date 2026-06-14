@@ -75,6 +75,10 @@ with board_col:
             for r in entry["results"]:
                 st.markdown(f"{badge.get(r.get('state'), '•')} **{r.get('agent')}** — "
                             f"{r.get('state')}")
+                # the real A2A lifecycle this task streamed through (http mode)
+                events = r.get("events") or []
+                if events:
+                    st.caption("lifecycle: " + " → ".join(events))
                 if r.get("artifact"):
                     st.json(r["artifact"], expanded=False)
             if entry["waiting_on"]:

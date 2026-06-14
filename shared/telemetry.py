@@ -70,3 +70,21 @@ def extract_context(headers: dict):
         return extract(headers)
     except Exception:
         return None
+
+
+@contextmanager
+def use_incoming_context(headers):
+    """Attach the trace context carried in inbound request headers for the duration
+    of the block, so spans created here join the *caller's* trace. This is the
+    server half of W3C trace-context propagation; the client half is inject_headers.
+    No-op if OpenTelemetry isn't installed."""
+    try:
+        from opentelemetry import context as _ctx
+        from opentelemetry.propagate import extract
+        token = _ctx.attach(extract(dict(headers)))
+        try:
+            yield
+        finally:
+            _ctx.detach(token)
+    except Exception:
+        yield

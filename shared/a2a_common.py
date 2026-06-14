@@ -91,6 +91,7 @@ def make_executor(handler: Handler):
 
     class _Exec(AgentExecutor):
         async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+            from shared.telemetry import span
             up = TaskUpdater(event_queue, context.task_id, context.context_id)
             # WHY: the protocol requires an actual Task to be enqueued before any
             # status-update event (submit()/start_work() only emit status events).
@@ -101,7 +102,9 @@ def make_executor(handler: Handler):
             await up.start_work()
             text = context.get_user_input()
             try:
-                result = await handler(text, context.context_id or "")
+                # span joins the caller's trace via the context attached in middleware
+                with span("a2a.execute", task_id=context.task_id or ""):
+                    result = await handler(text, context.context_id or "")
             except Exception:
                 # WHY: never leak a stack trace across the A2A boundary
                 # (architecture rule). Map to FAILED with a human-readable message.
@@ -157,6 +160,14 @@ def make_app(card, handler: Handler):
         jsonrpc_routes=create_jsonrpc_routes(req_handler, rpc_url="/"),
     )
 
+    @app.middleware("http")
+    async def _propagate_trace(request, call_next):
+        # WHY: extract the W3C trace context the caller injected so this agent's
+        # spans join the same trace — one trace_id across all four services.
+        from shared.telemetry import use_incoming_context
+        with use_incoming_context(request.headers):
+            return await call_next(request)
+
     @app.get("/health")
     async def health():
         return {"status": "ok", "agent": card.name}
@@ -165,15 +176,30 @@ def make_app(card, handler: Handler):
 
 
 # ---- A2A client call (a2a_mode=http) ----------------------------------------
-async def call_peer_http(base_url: str, text: str, context_id: str) -> DelegationResult:
+async def call_peer_http(base_url: str, text: str, context_id: str,
+                         on_event=None) -> DelegationResult:
     """Send one message to a peer agent over real A2A and collapse the stream
-    into a DelegationResult."""
+    into a DelegationResult.
+
+    The A2A response is a STREAM of lifecycle events (submitted -> working ->
+    terminal, plus artifacts). We record the ordered states in `events` and, if
+    `on_event` is given, fire it per event so a live consumer (the UI task board)
+    can watch the task progress in real time."""
+    import httpx
     from a2a.client.client_factory import create_client
     from a2a.client.client import ClientConfig
     from a2a.types import SendMessageRequest, Message, Role
     from a2a.helpers.proto_helpers import new_text_part, get_text_parts
+    from shared.telemetry import inject_headers, span
 
-    client = await create_client(base_url, ClientConfig(streaming=True))
+    async def _inject_trace(request) -> None:
+        # client half of trace propagation: stamp the current trace onto the request
+        inject_headers(request.headers)
+
+    # Use our own httpx client so we can inject W3C trace headers on every A2A call.
+    httpx_client = httpx.AsyncClient(event_hooks={"request": [_inject_trace]})
+    client = await create_client(
+        base_url, ClientConfig(streaming=True, httpx_client=httpx_client))
     # WHY: carry context_id over the wire so a peer (e.g. Billing) can resume a
     # multi-turn negotiation. Without this the server starts a fresh context per
     # message and INPUT_REQUIRED can never be answered.
@@ -184,24 +210,36 @@ async def call_peer_http(base_url: str, text: str, context_id: str) -> Delegatio
     req = SendMessageRequest(message=msg)
 
     from a2a.types import TaskState
-    state_map = {
+    state_names = {
+        TaskState.TASK_STATE_SUBMITTED: "submitted",
+        TaskState.TASK_STATE_WORKING: "working",
         TaskState.TASK_STATE_COMPLETED: "completed",
         TaskState.TASK_STATE_INPUT_REQUIRED: "input_required",
         TaskState.TASK_STATE_REJECTED: "rejected",
         TaskState.TASK_STATE_FAILED: "failed",
     }
+    terminal = {"completed", "input_required", "rejected", "failed"}
 
-    state, last_text, artifact = "failed", "", None
+    state, last_text, artifact, events = "failed", "", None, []
+
+    def _emit(event: dict) -> None:
+        if "state" in event:
+            events.append(event["state"])
+        if on_event:
+            on_event(event)
 
     def _apply_status(status) -> None:
         nonlocal state, last_text
-        mapped = state_map.get(status.state)
-        if mapped:
-            state = mapped
+        name = state_names.get(status.state)
+        if not name:
+            return
+        if name in terminal:
+            state = name
         if status.HasField("message"):
             parts = get_text_parts(status.message.parts)
             if parts:
                 last_text = parts[-1]
+        _emit({"state": name, "text": last_text})
 
     def _apply_artifact(parts) -> None:
         nonlocal artifact
@@ -211,24 +249,30 @@ async def call_peer_http(base_url: str, text: str, context_id: str) -> Delegatio
                 artifact = json.loads(txt[0])
             except Exception:
                 artifact = {"text": txt[0]}
+            _emit({"artifact": artifact})
 
     # WHY: the server streams a sequence of StreamResponse events (a oneof of
     # status_update / artifact_update / task / message). v1 only inspected `task`,
-    # so it parsed nothing from a real stream. Handle every variant.
-    async for resp in client.send_message(req):
-        which = resp.WhichOneof("payload")
-        if which == "status_update":
-            _apply_status(resp.status_update.status)
-        elif which == "artifact_update":
-            _apply_artifact(resp.artifact_update.artifact.parts)
-        elif which == "task":
-            if resp.task.HasField("status"):
-                _apply_status(resp.task.status)
-            for art in resp.task.artifacts:
-                _apply_artifact(art.parts)
-        elif which == "message":
-            parts = get_text_parts(resp.message.parts)
-            if parts:
-                last_text = parts[-1]
+    # so it parsed nothing from a real stream. Handle every variant + record order.
+    try:
+        with span("a2a.call", peer=base_url):
+            async for resp in client.send_message(req):
+                which = resp.WhichOneof("payload")
+                if which == "status_update":
+                    _apply_status(resp.status_update.status)
+                elif which == "artifact_update":
+                    _apply_artifact(resp.artifact_update.artifact.parts)
+                elif which == "task":
+                    if resp.task.HasField("status"):
+                        _apply_status(resp.task.status)
+                    for art in resp.task.artifacts:
+                        _apply_artifact(art.parts)
+                elif which == "message":
+                    parts = get_text_parts(resp.message.parts)
+                    if parts:
+                        last_text = parts[-1]
+    finally:
+        await httpx_client.aclose()
 
-    return DelegationResult(agent=base_url, state=state, text=last_text, artifact=artifact)
+    return DelegationResult(agent=base_url, state=state, text=last_text,
+                            artifact=artifact, events=events)

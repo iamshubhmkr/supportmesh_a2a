@@ -89,6 +89,18 @@ Until the wire path runs once, every later claim is unverified.
 ---
 
 ## Iteration 1 — A2A end-to-end depth 🟢 (the main event)
+
+> **STATUS: ✅ mostly DONE** (branch `iteration-0`). Delivered & tested:
+> - **Parallel merge** — a paused peer no longer discards the others; the flagship merges refund + ETA into one reply (DoD #3). Tested inproc + over HTTP.
+> - **Card-driven routing** — `classify` builds a capability catalog from discovered cards; delegation endpoints come from config (`EXTRA_PEERS`), not a hardcoded map. A 5th "escalations" agent is routable with **zero Front Desk code** (test proves it).
+> - **Real streaming** — `call_peer_http` records the lifecycle event sequence (submitted→working→terminal) and fires an `on_event` callback; the UI board shows each task's lifecycle. Test asserts `working` is observed before the terminal state over the wire.
+> - **Trace propagation** — client injects W3C trace headers (httpx hook), server extracts + attaches them (middleware); spans on both sides. Verified end-to-end: the client `a2a.call` and server `a2a.execute` spans share one trace_id across the real HTTP hop.
+>
+> **Deferred:** structured classification via Bedrock `toolConfig` (#5) needs real
+> Bedrock to be meaningful — overlaps Iteration 5; the catalog prompt is ready for it.
+> Explicit REJECTED/FAILED-over-the-wire tests (#6) — partial (clean FAILED mapping
+> landed in It 0).
+
 **Goal:** Make A2A communication rich, observable, and correct — streaming, trace
 continuity, true parallelism with proper merge, and card-driven routing.
 
@@ -233,7 +245,7 @@ restarts, and a budget breaker that actually works.
 - [ ] No cross-agent auth — *It 4*
 
 **Observability / eval**
-- [ ] Trace-context helpers defined but never called — *It 1 + It 5*
+- [x] Trace-context helpers defined but never called — *It 1: injected on client, extracted on server, verified same trace_id across the hop*
 - [ ] Langfuse declared but not integrated — *It 5*
 - [ ] Only 4 eval scenarios; no LLM judge; RAGAS needs a judge — *It 6*
 
