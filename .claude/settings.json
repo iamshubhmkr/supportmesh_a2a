@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make:*)", "Bash(pytest:*)", "Bash(docker compose:*)",
+      "Bash(pip install:*)", "Bash(python:*)", "Bash(git:*)",
+      "Read(./**)", "Edit(./**)", "Write(./**)"
+    ],
+    "deny": [
+      "Bash(rm -rf /*)", "Bash(aws:*)",
+      "Read(.env)", "Read(**/.aws/**)", "Write(.env)"
+    ]
+  },
+  "env": { "PYTHONDONTWRITEBYTECODE": "1" }
+}

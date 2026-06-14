@@ -1,0 +1,84 @@
+# SupportMesh — the whole mesh in one command: `docker compose up --build`
+# Bedrock is the only paid component; everything here is local/free.
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 5
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    ports: ["16686:16686", "4318:4318"]   # UI + OTLP/HTTP
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+
+  # Self-hosted Langfuse (LLM spans). Needs its own Postgres.
+  langfuse-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: langfuse
+      POSTGRES_DB: langfuse
+  langfuse:
+    image: langfuse/langfuse:2
+    depends_on: [langfuse-db]
+    ports: ["3000:3000"]
+    environment:
+      DATABASE_URL: postgresql://langfuse:langfuse@langfuse-db:5432/langfuse
+      NEXTAUTH_SECRET: dev-secret
+      SALT: dev-salt
+      NEXTAUTH_URL: http://localhost:3000
+
+  knowledge:
+    build: { context: ., dockerfile: agents/knowledge/Dockerfile }
+    env_file: .env
+    environment:
+      A2A_MODE: http
+      REDIS_URL: redis://redis:6379/0
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on: { redis: { condition: service_healthy } }
+    ports: ["8004:8004"]
+
+  billing:
+    build: { context: ., dockerfile: agents/billing/Dockerfile }
+    env_file: .env
+    environment:
+      A2A_MODE: http
+      REDIS_URL: redis://redis:6379/0
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on: { redis: { condition: service_healthy } }
+    ports: ["8002:8002"]
+
+  order:
+    build: { context: ., dockerfile: agents/order/Dockerfile }
+    env_file: .env
+    environment:
+      A2A_MODE: http
+      REDIS_URL: redis://redis:6379/0
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on: { redis: { condition: service_healthy } }
+    ports: ["8003:8003"]
+
+  front_desk:
+    build: { context: ., dockerfile: agents/front_desk/Dockerfile }
+    env_file: .env
+    environment:
+      A2A_MODE: http
+      REDIS_URL: redis://redis:6379/0
+      BILLING_URL: http://billing:8002
+      ORDER_URL: http://order:8003
+      KNOWLEDGE_URL: http://knowledge:8004
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on: [billing, order, knowledge]
+    ports: ["8001:8001"]
+
+  ui:
+    build: { context: ., dockerfile: ui/Dockerfile }
+    environment:
+      FRONT_DESK_URL: http://front_desk:8001
+    depends_on: [front_desk]
+    ports: ["8501:8501"]

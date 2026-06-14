@@ -1,0 +1,28 @@
+# End-to-end scenarios for the system-level harness. Each scenario is a list of
+# customer turns plus expectations about routing / final state.
+scenarios:
+  - name: double_charge_negotiation
+    turns:
+      - text: "I was charged twice for order #4521 and it still hasn't shipped."
+        expect_waiting_on: billing
+        expect_departments: [billing, order]
+      - text: "yes, it's 4242"
+        expect_resolved: true
+        expect_contains_any: ["refund", "4242", "2499"]
+
+  - name: order_status_only
+    turns:
+      - text: "where is my order #4533?"
+        expect_departments: [order]
+        expect_resolved: true
+
+  - name: return_policy
+    turns:
+      - text: "what's your return policy?"
+        expect_departments: [knowledge]
+        expect_resolved: true
+
+  - name: out_of_scope
+    turns:
+      - text: "do you have any job openings?"
+        expect_resolved: true   # knowledge fallback answers "not covered"

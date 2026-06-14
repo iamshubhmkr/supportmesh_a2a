@@ -1,0 +1,122 @@
+"""Single chokepoint for all LLM access.
+
+Responsibilities (all enforced here so agent code stays clean):
+  * model routing  -> tier="fast" (Haiku) | tier="reasoning" (Sonnet)
+  * provider switch -> "mock" (offline, deterministic) | "bedrock" (Converse API)
+  * L1 cache       -> Redis (or in-memory) keyed by hash(model, system, messages)
+  * budget breaker -> raises BudgetExceeded BEFORE a paid call past MAX_SESSION_USD
+  * cost tracking  -> records tokens/USD per agent via CostTracker
+
+INTERVIEW NOTE: no agent calls boto3 directly. One module owns cost + routing,
+so "how do you control spend across a multi-agent system?" has a code answer.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+from shared.config import Settings, get_settings
+from shared.costs import CostTracker
+
+
+class BudgetExceeded(RuntimeError):
+    """Raised before a paid LLM call when the session cost cap is hit."""
+
+
+def _cache_key(model_id: str, system: str, messages: list[dict]) -> str:
+    blob = json.dumps([model_id, system, messages], sort_keys=True, default=str)
+    return "llm:" + hashlib.sha256(blob.encode()).hexdigest()
+
+
+class LLMClient:
+    def __init__(self, agent: str, settings: Settings | None = None,
+                 redis_client=None, cost_tracker: CostTracker | None = None):
+        self.agent = agent
+        self.s = settings or get_settings()
+        self._redis = redis_client
+        self.costs = cost_tracker or CostTracker(redis_client)
+        self._bedrock = None  # lazily created boto3 client
+
+    # ---- public API ---------------------------------------------------------
+    def complete(self, system: str, messages: list[dict], tier: str = "fast",
+                 max_tokens: int = 1024, temperature: float = 0.2) -> str:
+        """Return assistant text. `messages` = [{"role": "...", "text": "..."}]."""
+        model_id = self.s.model_reason if tier == "reasoning" else self.s.model_fast
+
+        # 1) cache (deterministic prompts only benefit, but safe for all)
+        ck = _cache_key(model_id, system, messages)
+        cached = self._cache_get(ck)
+        if cached is not None:
+            return cached
+
+        # 2) dispatch
+        if self.s.llm_provider == "mock":
+            text, ti, to = _mock_complete(system, messages, model_id)
+        else:
+            # 3) budget breaker — only guards real spend
+            if self.costs.session_usd() >= self.s.max_session_usd:
+                raise BudgetExceeded(
+                    f"session spend {self.costs.session_usd():.4f} >= cap {self.s.max_session_usd}"
+                )
+            text, ti, to = self._bedrock_complete(model_id, system, messages,
+                                                   max_tokens, temperature)
+
+        self.costs.record(self.agent, model_id, ti, to)
+        self._cache_set(ck, text)
+        return text
+
+    # ---- cache helpers ------------------------------------------------------
+    def _cache_get(self, key: str) -> str | None:
+        if self._redis is None:
+            return None
+        v = self._redis.get(key)
+        return v.decode() if isinstance(v, bytes) else v
+
+    def _cache_set(self, key: str, value: str) -> None:
+        if self._redis is None:
+            return
+        self._redis.setex(key, self.s.cache_ttl_seconds, value)
+
+    # ---- bedrock ------------------------------------------------------------
+    def _bedrock_complete(self, model_id, system, messages, max_tokens, temperature):
+        if self._bedrock is None:
+            import boto3  # imported lazily so offline/mock needs no boto3
+            self._bedrock = boto3.client("bedrock-runtime", region_name=self.s.aws_region)
+        conv = [{"role": m["role"], "content": [{"text": m["text"]}]} for m in messages]
+        resp = self._bedrock.converse(
+            modelId=model_id,
+            system=[{"text": system}] if system else [],
+            messages=conv,
+            inferenceConfig={"maxTokens": max_tokens, "temperature": temperature},
+        )
+        text = resp["output"]["message"]["content"][0]["text"]
+        u = resp.get("usage", {})
+        return text, int(u.get("inputTokens", 0)), int(u.get("outputTokens", 0))
+
+
+# ---- deterministic mock so the mesh runs with zero AWS ----------------------
+def _mock_complete(system: str, messages: list[dict], model_id: str) -> tuple[str, int, int]:
+    """Heuristic stand-in for an LLM. Keys off intent hints in the system prompt
+    so Front Desk routing and specialist replies are reproducible in tests."""
+    last = messages[-1]["text"] if messages else ""
+    lo = last.lower()
+    s_lo = system.lower()
+
+    if "classify" in s_lo or "route" in s_lo:
+        depts = []
+        if any(w in lo for w in ("charge", "charged", "refund", "bill", "payment", "money")):
+            depts.append("billing")
+        if any(w in lo for w in ("ship", "order", "deliver", "track", "package", "arrive")):
+            depts.append("order")
+        if any(w in lo for w in ("policy", "return", "warranty", "how do i", "how to")):
+            depts.append("knowledge")
+        out = json.dumps({"departments": depts or ["knowledge"]})
+    elif "synthesi" in s_lo or "merge" in s_lo or "final reply" in s_lo:
+        out = ("Thanks for reaching out — here's what I found:\n" + last)
+    else:
+        out = f"[mock:{('sonnet' if 'sonnet' in model_id else 'haiku')}] {last[:240]}"
+
+    in_tok = (len(system) + len(last)) // 4
+    out_tok = len(out) // 4
+    return out, in_tok, out_tok

@@ -1,0 +1,53 @@
+"""Central configuration. Everything is env-driven (12-factor)."""
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # --- LLM muscle (the only paid component) ---
+    # "mock" runs the whole mesh offline with deterministic responses (CI + local dev).
+    # "bedrock" uses AWS Bedrock Converse. Flip via LLM_PROVIDER=bedrock + AWS creds.
+    llm_provider: str = Field(default="mock")
+    aws_region: str = Field(default="us-east-1")
+    model_fast: str = Field(default="us.anthropic.claude-3-5-haiku-20241022-v1:0")
+    model_reason: str = Field(default="us.anthropic.claude-sonnet-4-20250514-v1:0")
+
+    # --- Cost guardrails ---
+    max_session_usd: float = Field(default=1.00)
+    cache_ttl_seconds: int = Field(default=3600)
+
+    # --- Infra (all local/free) ---
+    redis_url: str = Field(default="redis://localhost:6379/0")
+
+    # --- Transport modes ---
+    # inproc = single-process (tests/dev): peers called via the local registry.
+    # http   = real A2A over HTTP between containers (docker compose).
+    a2a_mode: str = Field(default="inproc")
+    # inproc = call MCP tool fns through FastMCP's tool manager in-process.
+    # stdio  = spawn the MCP server as a subprocess and talk the protocol.
+    mcp_mode: str = Field(default="inproc")
+
+    # Peer endpoints (used only when a2a_mode=http)
+    billing_url: str = Field(default="http://billing:8002")
+    order_url: str = Field(default="http://order:8003")
+    knowledge_url: str = Field(default="http://knowledge:8004")
+
+    # --- Business data ---
+    db_path: str = Field(default="data/supportmesh.db")
+    docs_path: str = Field(default="data/docs")
+
+    # --- Observability (optional; no-ops if endpoints absent) ---
+    otel_exporter_otlp_endpoint: str = Field(default="")
+    langfuse_host: str = Field(default="")
+    service_name: str = Field(default="supportmesh")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
