@@ -40,14 +40,24 @@ class BState(TypedDict, total=False):
 
 
 # ---- MCP tool access (respects mcp_mode) ------------------------------------
+# stdio -> call the Billing MCP server over the real protocol; inproc -> direct.
+_MCP_SERVER = "agents.billing.mcp_server"
+
+
 def _find_charges(order_id: str) -> list[dict]:
-    # mcp_mode=stdio would route through an MCP client to the subprocess server.
-    # inproc (default) calls the same tool logic directly. See mcp_server.py.
+    if get_settings().mcp_mode == "stdio":
+        from shared import mcp_client
+        return mcp_client.call_tool(_MCP_SERVER, "find_charges", {"order_id": order_id})
     return tools.find_charges_impl(order_id)
 
 
 def _issue_refund(charge_id: str) -> dict:
-    return tools.issue_refund_impl(charge_id, idempotency_key=str(uuid.uuid4()))
+    key = str(uuid.uuid4())
+    if get_settings().mcp_mode == "stdio":
+        from shared import mcp_client
+        return mcp_client.call_tool(
+            _MCP_SERVER, "issue_refund", {"charge_id": charge_id, "idempotency_key": key})
+    return tools.issue_refund_impl(charge_id, idempotency_key=key)
 
 
 # ---- graph nodes ------------------------------------------------------------

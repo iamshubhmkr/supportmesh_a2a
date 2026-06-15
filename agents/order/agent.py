@@ -7,10 +7,14 @@ from typing import TypedDict
 from langgraph.graph import StateGraph, START, END
 
 from shared.a2a_common import register_peer
+from shared.config import get_settings
 from shared.llm_client import LLMClient
 from shared.schemas import DelegationResult
 from agents.order import mcp_server as tools
 from agents.order.card import card as _card
+
+# stdio -> call the Order MCP server over the real protocol; inproc -> direct.
+_MCP_SERVER = "agents.order.mcp_server"
 
 
 class OState(TypedDict, total=False):
@@ -18,6 +22,13 @@ class OState(TypedDict, total=False):
     order_id: str
     info: dict
     result: DelegationResult
+
+
+def _track_order(order_id: str) -> dict:
+    if get_settings().mcp_mode == "stdio":
+        from shared import mcp_client
+        return mcp_client.call_tool(_MCP_SERVER, "track_order", {"order_id": order_id})
+    return tools.track_order_impl(order_id)
 
 
 def parse_order(state: OState) -> OState:
@@ -31,7 +42,7 @@ def track(state: OState) -> OState:
             agent="order", state="rejected",
             text="No order number found, so Logistics can't look anything up.")}
     try:
-        info = tools.track_order_impl(state["order_id"])
+        info = _track_order(state["order_id"])
     except Exception as e:
         return {"result": DelegationResult(
             agent="order", state="failed",

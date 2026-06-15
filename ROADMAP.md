@@ -120,6 +120,18 @@ Iteration 0 the wire *works*; here it becomes something you deeply understand.
 ---
 
 ## Iteration 2 — MCP for real (the vertical axis) 🟢
+
+> **STATUS: ✅ DONE** (branch `iteration-0`). Built `shared/mcp_client.py`: with
+> `MCP_MODE=stdio`, Billing/Order spawn their FastMCP server as a subprocess and
+> call tools over the genuine protocol (`initialize → list_tools → call_tool`),
+> with a worker-thread bridge so the sync graph nodes can drive the async client.
+> `mcp_mode` now actually switches transports (inproc direct-call stays the
+> zero-overhead default for CI/dev). Tests prove the discovery handshake
+> (`list_tools` → `find_charges`,`issue_refund`), a real `call_tool` round trip,
+> and both agents resolving over stdio. Knowledge stays MCP-free (ChromaDB direct),
+> per the architecture rule. Per-call spawn is intentional and simple; a persistent
+> session is the production optimization (lands with the It-3 ReAct rebuild).
+
 **Goal:** An agent calls its private tools over the **actual MCP protocol**, not via
 direct Python function calls.
 
@@ -230,7 +242,7 @@ restarts, and a budget breaker that actually works.
 - [ ] Parallel merge loses the Order result when Billing pauses — *It 1*
 
 **Protocols (the learning core)**
-- [ ] No MCP client exists; `mcp_mode` never read — *It 2*
+- [x] No MCP client exists; `mcp_mode` never read — *It 2: stdio client; agents call tools over the protocol*
 - [x] A2A HTTP path untested end-to-end — *It 0: real client→server + flagship test*
 - [~] Bedrock never run by default; structured tool-use not used — *It 0: smoke script ready (run w/ creds); tool-use in It 1*
 
