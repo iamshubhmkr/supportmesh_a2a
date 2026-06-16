@@ -60,11 +60,15 @@ def fresh_business_data(seeded_db):
 
 @pytest.fixture(autouse=True)
 def reset_agent_memory():
-    """Each test starts with clean per-agent conversation memory."""
+    """Each test starts with clean per-agent conversation memory.
+
+    Front Desk keeps a plain per-context dict; Billing keeps its state in a
+    LangGraph checkpointer (keyed by context_id) — reset both.
+    """
     yield
     try:
-        from agents.billing.agent import _MEM as bmem
-        bmem.clear()
+        from agents.billing.agent import reset_state
+        reset_state()
     except Exception:
         pass
     try:

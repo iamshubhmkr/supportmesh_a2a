@@ -150,6 +150,27 @@ that the whole project is built to demonstrate.
 ---
 
 ## Iteration 3 — LangGraph depth (agent internals) 🟢
+
+> **STATUS: ✅ core DONE / ReAct deferred** (branch `iteration-0`). Billing is now a
+> **checkpointed LangGraph** (MemorySaver) whose verification step is a real
+> **`interrupt()`** — the `_MEM`/`awaiting_verification` hand-roll is gone. The A2A
+> `context_id` is the checkpointer `thread_id`, so the durable graph state resumes
+> across turns: `interrupt()` in the graph and `INPUT_REQUIRED` on the wire are the
+> same pause, and the resume turn is `Command(resume=<digits>)`. Subtlety handled:
+> in inproc mode Front Desk runs Billing inside its own graph node, so Billing's
+> graph is invoked via `run_in_executor` to isolate its interrupt context (and keep
+> the event loop free). Tests cover interrupt→resume→refund, wrong-digits→rejected,
+> and no-duplicate→completed. MCP-stdio tool access still works through the new graph.
+>
+> **Deferred (honest): full ReAct with tool-calling (#1).** A real `create_react_agent`
+> needs a tool-calling chat model; the mock provider can't emit tool calls, so it's
+> only meaningful against live Bedrock (cost) and isn't free-testable. When running
+> live: `ChatBedrockConverse` (langchain-aws) + `langchain-mcp-adapters` to load the
+> MCP tools as LangChain tools + `create_react_agent`, keeping the deterministic
+> checkpointed graph as the $0 default. Front Desk keeps its plain per-context dict
+> (it relays a *peer's* pause rather than pausing its own graph); its durability
+> upgrade is the Redis task store in It 4.
+
 **Goal:** Replace the hand-rolled Billing flow with a real, durable, resumable agent —
 the pattern interviewers actually probe.
 
@@ -247,8 +268,8 @@ restarts, and a budget breaker that actually works.
 - [~] Bedrock never run by default; structured tool-use not used — *It 0: smoke script ready (run w/ creds); tool-use in It 1*
 
 **Agent internals**
-- [ ] Graphs are hand-rolled; no ReAct / `interrupt()` / checkpointer — *It 3*
-- [ ] `_MEM` dicts instead of durable checkpointed state — *It 3*
+- [~] Graphs are hand-rolled; no ReAct / `interrupt()` / checkpointer — *It 3: checkpointer + interrupt() done; ReAct deferred to live Bedrock*
+- [x] `_MEM` dicts instead of durable checkpointed state — *It 3: Billing on a checkpointer (FD dict stays; durability via It 4 task store)*
 
 **Resilience / state**
 - [ ] `InMemoryTaskStore` → tasks don't survive restart — *It 4*

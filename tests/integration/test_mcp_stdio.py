@@ -49,9 +49,8 @@ def stdio_mode():
 async def test_billing_resolves_over_mcp_stdio(stdio_mode):
     """Billing finds the duplicate charge via the MCP protocol and pauses for
     verification — proving the agent's tool access really went over stdio."""
-    from agents.billing.agent import handle, _MEM
+    from agents.billing.agent import handle
 
-    _MEM.pop("mcp-ctx", None)
     res = await handle("I was charged twice for order #4521", "mcp-ctx")
     assert res.state == "input_required"
     assert "last 4 digits" in res.text.lower()
