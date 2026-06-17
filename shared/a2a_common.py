@@ -140,10 +140,29 @@ def make_executor(handler: Handler):
 
 
 # ---- FastAPI app hosting card + A2A routes + /health ------------------------
+def _make_task_store():
+    """Redis-backed store (tasks survive restart) when TASK_STORE_BACKEND=redis and
+    Redis is reachable; otherwise in-memory. Tests default to memory (no infra)."""
+    from a2a.server.tasks.inmemory_task_store import InMemoryTaskStore
+    from shared.config import get_settings
+
+    s = get_settings()
+    if s.task_store_backend == "redis":
+        try:
+            import redis
+            from shared.task_store import RedisTaskStore
+            client = redis.from_url(s.redis_url, socket_connect_timeout=1)
+            client.ping()
+            logger.info("task_store", backend="redis")
+            return RedisTaskStore(client)
+        except Exception as exc:  # noqa: BLE001 - degrade to memory if Redis is down
+            logger.warning("task_store_fallback", error=str(exc))
+    return InMemoryTaskStore()
+
+
 def make_app(card, handler: Handler):
     from fastapi import FastAPI
     from a2a.server.request_handlers import DefaultRequestHandler
-    from a2a.server.tasks.inmemory_task_store import InMemoryTaskStore
     from a2a.server.routes import (
         create_agent_card_routes, create_jsonrpc_routes, add_a2a_routes_to_fastapi,
     )
@@ -151,7 +170,7 @@ def make_app(card, handler: Handler):
     app = FastAPI(title=card.name)
     req_handler = DefaultRequestHandler(
         agent_executor=make_executor(handler),
-        task_store=InMemoryTaskStore(),
+        task_store=_make_task_store(),
         agent_card=card,
     )
     add_a2a_routes_to_fastapi(

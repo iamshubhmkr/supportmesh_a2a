@@ -205,10 +205,13 @@ solution and maps one-to-one onto A2A's `INPUT_REQUIRED`.
 >   failure → clean FAILED, circuit opens, whole conversation degrades.
 > - `make costs` now always exits cleanly (verified against a dead Redis).
 >
-> **Remaining:** Redis-backed task store (tasks survive restart — the SDK ships an
-> `InMemoryTaskStore` + a SQLAlchemy `DatabaseTaskStore` but no Redis store; the
-> `TaskStore` interface is a clean async save/get/list/delete, so a RedisTaskStore is
-> straightforward, testable with fakeredis); and per-department JWT auth.
+> - **Redis-backed task store** (`shared/task_store.py`): implements the SDK's async
+>   `TaskStore` (save/get/list/delete) over Redis, gated by `TASK_STORE_BACKEND=redis`
+>   (default `memory`, so tests stay infra-free; compose sets redis). Tasks are
+>   serialized protobuf; a fakeredis test proves a task survives a simulated restart.
+>
+> **Remaining:** per-department JWT auth (card-declared scheme + server verify +
+> client attach), using a local shared secret (no managed IdP, per scope rules).
 
 **Goal:** The mesh behaves under failure: timeouts, retries, degradation, surviving
 restarts, and a budget breaker that actually works.
@@ -293,7 +296,7 @@ restarts, and a budget breaker that actually works.
 - [x] `_MEM` dicts instead of durable checkpointed state — *It 3: Billing on a checkpointer (FD dict stays; durability via It 4 task store)*
 
 **Resilience / state**
-- [ ] `InMemoryTaskStore` → tasks don't survive restart — *It 4 (remaining): Redis task store*
+- [x] `InMemoryTaskStore` → tasks don't survive restart — *It 4: Redis task store (gated by TASK_STORE_BACKEND), survives restart (fakeredis test)*
 - [x] Budget breaker is a global lifetime counter, no TTL/reset — *It 4: per-session + TTL + reset + pre-call estimate*
 - [x] No retries / circuit breaker / timeouts beyond a 20s wait — *It 4: retry+jitter, per-peer circuit breaker, configurable timeout, graceful degradation*
 - [ ] No cross-agent auth — *It 4 (remaining): per-dept JWT*

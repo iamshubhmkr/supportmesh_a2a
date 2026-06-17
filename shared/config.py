@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # --- Infra (all local/free) ---
     redis_url: str = Field(default="redis://localhost:6379/0")
+    # A2A task persistence: "memory" (default; lost on restart) or "redis" (durable).
+    task_store_backend: str = Field(default="memory")
 
     # --- Transport modes ---
     # inproc = single-process (tests/dev): peers called via the local registry.
