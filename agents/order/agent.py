@@ -19,6 +19,7 @@ _MCP_SERVER = "agents.order.mcp_server"
 
 class OState(TypedDict, total=False):
     text: str
+    context_id: str
     order_id: str
     info: dict
     result: DelegationResult
@@ -41,8 +42,13 @@ def track(state: OState) -> OState:
         return {"result": DelegationResult(
             agent="order", state="rejected",
             text="No order number found, so Logistics can't look anything up.")}
+    # WHY: the carrier lookup is an idempotent read, so retry it with jitter before
+    # giving up — a transient carrier blip shouldn't fail the customer's request.
+    from shared.resilience import retry
+    oid = state["order_id"]
     try:
-        info = _track_order(state["order_id"])
+        info = retry(lambda: _track_order(oid),
+                     attempts=get_settings().tool_retry_attempts)
     except Exception as e:
         return {"result": DelegationResult(
             agent="order", state="failed",
@@ -52,7 +58,7 @@ def track(state: OState) -> OState:
             agent="order", state="completed",
             text=f"I couldn't find order #{state['order_id']} in our system.")}
 
-    llm = LLMClient(agent="order")
+    llm = LLMClient(agent="order", session=state.get("context_id"))
     status = info["status"]
     facts = (f"Order {info['order_id']} ({info['item']}) status={status}, "
              f"carrier={info.get('carrier')}, tracking={info.get('tracking')}, eta={info.get('eta')}.")
@@ -80,7 +86,7 @@ _GRAPH = _build_graph()
 
 
 async def handle(text: str, context_id: str) -> DelegationResult:
-    return _GRAPH.invoke({"text": text})["result"]
+    return _GRAPH.invoke({"text": text, "context_id": context_id})["result"]
 
 
 register_peer("order", handle, _card())

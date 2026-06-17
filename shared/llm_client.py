@@ -18,7 +18,7 @@ import re
 from typing import Any
 
 from shared.config import Settings, get_settings
-from shared.costs import CostTracker
+from shared.costs import CostTracker, GLOBAL_SESSION, price_for
 
 
 class BudgetExceeded(RuntimeError):
@@ -30,13 +30,25 @@ def _cache_key(model_id: str, system: str, messages: list[dict]) -> str:
     return "llm:" + hashlib.sha256(blob.encode()).hexdigest()
 
 
+def _estimate_usd(model_id: str, system: str, messages: list[dict], max_tokens: int) -> float:
+    """Conservative pre-call cost estimate: count the prompt (~4 chars/token) and
+    assume the full max_tokens of output."""
+    in_chars = len(system) + sum(len(m.get("text", "")) for m in messages)
+    return price_for(model_id, in_chars // 4, max_tokens)
+
+
 class LLMClient:
     def __init__(self, agent: str, settings: Settings | None = None,
-                 redis_client=None, cost_tracker: CostTracker | None = None):
+                 redis_client=None, cost_tracker: CostTracker | None = None,
+                 session: str | None = None):
         self.agent = agent
         self.s = settings or get_settings()
+        # the budget session: defaults to a single global rolling window, but a
+        # caller can pass a context_id to get a per-conversation budget.
+        self.session = session or GLOBAL_SESSION
         self._redis = redis_client
-        self.costs = cost_tracker or CostTracker(redis_client)
+        self.costs = cost_tracker or CostTracker(
+            redis_client, ttl_seconds=self.s.budget_window_seconds)
         self._bedrock = None  # lazily created boto3 client
 
     # ---- public API ---------------------------------------------------------
@@ -55,15 +67,20 @@ class LLMClient:
         if self.s.llm_provider == "mock":
             text, ti, to = _mock_complete(system, messages, model_id)
         else:
-            # 3) budget breaker — only guards real spend
-            if self.costs.session_usd() >= self.s.max_session_usd:
+            # 3) budget breaker — only guards real spend. Estimate this call's cost
+            # and refuse BEFORE spending if it would cross the cap (so the crossing
+            # call can't slip through, unlike a purely after-the-fact check).
+            spent = self.costs.session_usd(self.session)
+            estimate = _estimate_usd(model_id, system, messages, max_tokens)
+            if spent + estimate >= self.s.max_session_usd:
                 raise BudgetExceeded(
-                    f"session spend {self.costs.session_usd():.4f} >= cap {self.s.max_session_usd}"
+                    f"session '{self.session}' spend {spent:.4f} + est {estimate:.4f} "
+                    f">= cap {self.s.max_session_usd}"
                 )
             text, ti, to = self._bedrock_complete(model_id, system, messages,
                                                    max_tokens, temperature)
 
-        self.costs.record(self.agent, model_id, ti, to)
+        self.costs.record(self.agent, model_id, ti, to, session=self.session)
         self._cache_set(ck, text)
         return text
 

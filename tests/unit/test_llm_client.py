@@ -29,6 +29,6 @@ def test_budget_breaker_only_trips_on_paid_calls(monkeypatch):
     # simulate a paid provider over budget
     s = get_settings()
     monkeypatch.setattr(s, "llm_provider", "bedrock")
-    monkeypatch.setattr(c.costs, "session_usd", lambda: s.max_session_usd + 1)
+    monkeypatch.setattr(c.costs, "session_usd", lambda *a, **k: s.max_session_usd + 1)
     with pytest.raises(BudgetExceeded):
         c.complete(system="x", messages=[{"role": "user", "text": "y"}])

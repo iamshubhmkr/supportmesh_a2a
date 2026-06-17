@@ -109,7 +109,7 @@ def investigate(state: BState) -> BState:
             text="Those digits don't match this charge, so I can't process the refund.")}
 
     res = _issue_refund(dup["charge_id"])
-    summary = LLMClient(agent="billing").complete(
+    summary = LLMClient(agent="billing", session=state.get("context_id")).complete(
         system="Summarize a refund outcome for a customer in one sentence.",
         messages=[{"role": "user", "text": f"Refunded charge {dup['charge_id']} "
                                             f"for INR {dup['amount_inr']}."}],

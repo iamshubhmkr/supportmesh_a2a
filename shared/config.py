@@ -21,6 +21,15 @@ class Settings(BaseSettings):
     # --- Cost guardrails ---
     max_session_usd: float = Field(default=1.00)
     cache_ttl_seconds: int = Field(default=3600)
+    # rolling window for the per-session spend counter the budget breaker reads;
+    # bounds the counter so it can never accumulate forever and brick the mesh.
+    budget_window_seconds: int = Field(default=3600)
+
+    # --- Resilience ---
+    delegate_timeout_seconds: float = Field(default=20.0)
+    tool_retry_attempts: int = Field(default=3)
+    circuit_fail_threshold: int = Field(default=3)
+    circuit_reset_seconds: float = Field(default=30.0)
 
     # --- Infra (all local/free) ---
     redis_url: str = Field(default="redis://localhost:6379/0")

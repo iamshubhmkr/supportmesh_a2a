@@ -72,7 +72,8 @@ def reset_agent_memory():
     except Exception:
         pass
     try:
-        from agents.front_desk.agent import _MEM as fmem
+        from agents.front_desk.agent import _MEM as fmem, _BREAKER
         fmem.clear()
+        _BREAKER.reset()
     except Exception:
         pass

@@ -19,10 +19,17 @@ from shared.config import get_settings
 from shared.llm_client import LLMClient
 from shared.schemas import DelegationResult
 from shared.a2a_common import get_peer, call_peer_http
+from shared.resilience import CircuitBreaker
 from agents.front_desk.discovery import peer_index, capability_catalog
 
 # Front Desk's own conversation memory (per customer context).
 _MEM: dict[str, dict] = {}
+
+# Stops Front Desk from hammering a peer that's down (opens after N failures).
+_BREAKER = CircuitBreaker(
+    fail_threshold=get_settings().circuit_fail_threshold,
+    reset_seconds=get_settings().circuit_reset_seconds,
+)
 
 
 class FState(TypedDict, total=False):
@@ -38,26 +45,37 @@ class FState(TypedDict, total=False):
 # ---- delegation (dual transport) -------------------------------------------
 async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
     s = get_settings()
-    if s.a2a_mode == "http":
-        # WHY: endpoint comes from config-driven discovery, not a hardcoded map, so
-        # a new department is reachable just by adding it to EXTRA_PEERS.
-        url = s.peer_endpoints().get(dept)
-        if not url:
-            return DelegationResult(agent=dept, state="failed", text=f"{dept} unavailable")
-        res = await call_peer_http(url, text, context_id)
-        # call_peer_http labels the result with the peer URL; normalize to the
-        # department name so collate()/resume can key on it.
-        res.agent = dept
-        return res
-    handler = get_peer(dept)
-    if handler is None:
-        return DelegationResult(agent=dept, state="failed", text=f"{dept} unavailable")
-    try:
-        return await asyncio.wait_for(handler(text, context_id), timeout=20.0)
-    except asyncio.TimeoutError:
-        # graceful degradation — a dead/slow peer doesn't hang the whole reply
+    # circuit breaker: if this peer has been failing, skip it and degrade now rather
+    # than wait out another timeout on a service that's clearly down.
+    if _BREAKER.is_open(dept):
         return DelegationResult(agent=dept, state="failed",
-                                text=f"{dept} did not respond in time")
+            text=f"The {dept} service is temporarily unavailable, so I'm proceeding without it.")
+    try:
+        if s.a2a_mode == "http":
+            # endpoint comes from config-driven discovery, not a hardcoded map, so a
+            # new department is reachable just by adding it to EXTRA_PEERS.
+            url = s.peer_endpoints().get(dept)
+            if not url:
+                raise RuntimeError(f"no endpoint configured for {dept}")
+            res = await asyncio.wait_for(
+                call_peer_http(url, text, context_id), timeout=s.delegate_timeout_seconds)
+            # call_peer_http labels the result with the peer URL; normalize to the
+            # department name so collate()/resume can key on it.
+            res.agent = dept
+        else:
+            handler = get_peer(dept)
+            if handler is None:
+                raise RuntimeError(f"{dept} is not registered")
+            res = await asyncio.wait_for(
+                handler(text, context_id), timeout=s.delegate_timeout_seconds)
+        # the peer answered (even a clean failed/rejected means it's up) -> close circuit
+        _BREAKER.record_success(dept)
+        return res
+    except Exception as e:
+        # transport error / timeout / peer down -> count against the breaker + degrade
+        _BREAKER.record_failure(dept)
+        return DelegationResult(agent=dept, state="failed",
+            text=f"The {dept} service didn't respond ({type(e).__name__}); I'll proceed without it.")
 
 
 def classify(state: FState) -> FState:
@@ -69,7 +87,7 @@ def classify(state: FState) -> FState:
     """
     index = peer_index()
     catalog = capability_catalog()
-    llm = LLMClient(agent="front_desk")
+    llm = LLMClient(agent="front_desk", session=state.get("context_id"))
     raw = llm.complete(
         system=("Route a customer support message to the departments that should handle it. "
                 "Departments and their capability tags: " + json.dumps(catalog)
@@ -95,13 +113,13 @@ async def delegate(state: FState) -> FState:
     return {"results": list(results)}
 
 
-def _synthesize(results: list[DelegationResult]) -> str:
+def _synthesize(results: list[DelegationResult], context_id: str | None = None) -> str:
     """Merge completed specialist findings into one empathetic reply.
 
     INTERVIEW NOTE: this is the one place we spend Sonnet — merging independent
     department answers into a single coherent reply is the actual reasoning step.
     """
-    llm = LLMClient(agent="front_desk")
+    llm = LLMClient(agent="front_desk", session=context_id)
     bundle = "\n".join(f"- {r.agent}: {r.text}" for r in results if r.text)
     return llm.complete(
         system="Synthesize a single empathetic support reply (final reply) from these "
@@ -122,13 +140,16 @@ def collate(state: FState) -> FState:
     waiting = next((r for r in results if r.state == "input_required"), None)
     if waiting is not None:
         done = [r for r in results if r.state == "completed" and r.text]
-        # WHY: don't throw away a peer that already answered just because another
-        # peer paused. Show both now; merge fully on resume.
-        parts = [r.text for r in done] + [waiting.text]
+        degraded = [r for r in results if r.state in ("failed", "rejected") and r.text]
+        # WHY: don't throw away a peer that already answered (or surface that one is
+        # unavailable) just because another peer paused. Show all now; only completed
+        # results are carried forward to merge on resume.
+        parts = [r.text for r in done] + [r.text for r in degraded] + [waiting.text]
         return {"reply": "\n\n".join(parts), "waiting_on": waiting.agent,
                 "prior_results": [r.model_dump() for r in done]}
 
-    return {"reply": _synthesize(results), "waiting_on": None, "prior_results": []}
+    return {"reply": _synthesize(results, state.get("context_id")),
+            "waiting_on": None, "prior_results": []}
 
 
 def _build_graph():
@@ -166,7 +187,7 @@ async def handle_customer(text: str, context_id: str) -> dict:
         mem["waiting_on"] = None
         mem["prior_results"] = []
         return {
-            "reply": _synthesize(merged),
+            "reply": _synthesize(merged, context_id),
             "results": [r.model_dump() for r in merged],
             "waiting_on": None,
         }

@@ -25,7 +25,7 @@ async def handle(text: str, context_id: str) -> DelegationResult:
     context = "\n".join(f"[{h['source']}] {h['text']}" for h in hits)
     sources = sorted({h["source"] for h in hits})
 
-    llm = LLMClient(agent="knowledge")
+    llm = LLMClient(agent="knowledge", session=context_id)
     system = (
         "You are a support knowledge agent. Answer ONLY from the provided policy "
         "context. Be concise. If the context doesn't cover it, say so."

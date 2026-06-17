@@ -27,8 +27,8 @@ e2e:           ## scenario harness (respects LLM_PROVIDER; mock by default)
 smoke:         ## one real Bedrock Converse call to prove the paid path (needs AWS creds)
 	PYTHONPATH=. python scripts/bedrock_smoke.py
 
-costs:         ## per-agent spend from Redis (requires running redis)
-	PYTHONPATH=. python -c "import redis; from shared.config import get_settings; from shared.costs import CostTracker; r=redis.from_url(get_settings().redis_url); t=CostTracker(r); [print(f'{k:12} calls={v.calls} in={v.in_tokens} out={v.out_tokens} usd={v.usd:.4f}') for k,v in t.report().items()]"
+costs:         ## per-agent spend from Redis (always exits cleanly, even if Redis is down)
+	PYTHONPATH=. python scripts/costs.py
 
 ui:            ## run the Streamlit demo locally (inproc)
 	PYTHONPATH=. streamlit run ui/app.py

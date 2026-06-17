@@ -189,6 +189,27 @@ solution and maps one-to-one onto A2A's `INPUT_REQUIRED`.
 ---
 
 ## Iteration 4 — Resilience & durable state 🔧 (was P5)
+
+> **STATUS: 🟡 in progress** (branch `iteration-0`). Done & tested:
+> - **Budget breaker fixed** — was a global lifetime counter that never reset (and
+>   would eventually permanently trip). Now a per-session counter with a TTL
+>   (rolling window), a `reset_session`, and a **pre-call cost estimate** so the
+>   crossing call can't slip through. The A2A `context_id` is threaded as the budget
+>   session, so spend is bounded per conversation. Per-agent lifetime totals (the
+>   `make costs` report) are unchanged.
+> - **Resilience** (`shared/resilience.py`): jittered `retry()` (Order retries its
+>   idempotent carrier lookup), a per-peer `CircuitBreaker` (Front Desk stops
+>   hammering a down peer, half-open after a cooldown), a configurable delegate
+>   timeout, and graceful degradation (a down/failed peer is surfaced in the reply,
+>   never a hang or leaked stack trace). Tests: retry-then-succeed, sustained
+>   failure → clean FAILED, circuit opens, whole conversation degrades.
+> - `make costs` now always exits cleanly (verified against a dead Redis).
+>
+> **Remaining:** Redis-backed task store (tasks survive restart — the SDK ships an
+> `InMemoryTaskStore` + a SQLAlchemy `DatabaseTaskStore` but no Redis store; the
+> `TaskStore` interface is a clean async save/get/list/delete, so a RedisTaskStore is
+> straightforward, testable with fakeredis); and per-department JWT auth.
+
 **Goal:** The mesh behaves under failure: timeouts, retries, degradation, surviving
 restarts, and a budget breaker that actually works.
 
@@ -272,10 +293,10 @@ restarts, and a budget breaker that actually works.
 - [x] `_MEM` dicts instead of durable checkpointed state — *It 3: Billing on a checkpointer (FD dict stays; durability via It 4 task store)*
 
 **Resilience / state**
-- [ ] `InMemoryTaskStore` → tasks don't survive restart — *It 4*
-- [ ] Budget breaker is a global lifetime counter, no TTL/reset — *It 4*
-- [ ] No retries / circuit breaker / timeouts beyond a 20s wait — *It 4*
-- [ ] No cross-agent auth — *It 4*
+- [ ] `InMemoryTaskStore` → tasks don't survive restart — *It 4 (remaining): Redis task store*
+- [x] Budget breaker is a global lifetime counter, no TTL/reset — *It 4: per-session + TTL + reset + pre-call estimate*
+- [x] No retries / circuit breaker / timeouts beyond a 20s wait — *It 4: retry+jitter, per-peer circuit breaker, configurable timeout, graceful degradation*
+- [ ] No cross-agent auth — *It 4 (remaining): per-dept JWT*
 
 **Observability / eval**
 - [x] Trace-context helpers defined but never called — *It 1: injected on client, extracted on server, verified same trace_id across the hop*

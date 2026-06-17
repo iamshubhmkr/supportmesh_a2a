@@ -34,16 +34,33 @@ class Usage:
     usd: float = 0.0
 
 
-class CostTracker:
-    """Thread-safe cost tracker. Uses Redis if a client is given, else memory."""
+GLOBAL_SESSION = "__global__"
 
-    def __init__(self, redis_client=None, namespace: str = "costs"):
+
+class CostTracker:
+    """Thread-safe cost tracker. Uses Redis if a client is given, else memory.
+
+    Two kinds of counters:
+      * per-agent lifetime totals -> the `make costs` report.
+      * per-session spend (key scoped by a session id, with a TTL) -> what the
+        budget breaker reads. The TTL makes it a rolling window so it can never
+        accumulate forever and permanently trip the breaker; reset_session clears it.
+    """
+
+    def __init__(self, redis_client=None, namespace: str = "costs",
+                 ttl_seconds: int = 3600):
         self._redis = redis_client
         self._ns = namespace
+        self._ttl = ttl_seconds
         self._lock = threading.Lock()
         self._mem: dict[str, Usage] = {}
+        self._sessions: dict[str, float] = {}
 
-    def record(self, agent: str, model_id: str, in_tokens: int, out_tokens: int) -> float:
+    def _skey(self, session: str) -> str:
+        return f"{self._ns}:session:{session}"
+
+    def record(self, agent: str, model_id: str, in_tokens: int, out_tokens: int,
+               session: str = GLOBAL_SESSION) -> float:
         usd = price_for(model_id, in_tokens, out_tokens)
         if self._redis is not None:
             pipe = self._redis.pipeline()
@@ -52,7 +69,8 @@ class CostTracker:
             pipe.hincrby(base, "in_tokens", in_tokens)
             pipe.hincrby(base, "out_tokens", out_tokens)
             pipe.hincrbyfloat(base, "usd", usd)
-            pipe.hincrbyfloat(f"{self._ns}:__session__", "usd", usd)
+            pipe.hincrbyfloat(self._skey(session), "usd", usd)
+            pipe.expire(self._skey(session), self._ttl)  # rolling window
             pipe.execute()
         else:
             with self._lock:
@@ -61,22 +79,30 @@ class CostTracker:
                 u.in_tokens += in_tokens
                 u.out_tokens += out_tokens
                 u.usd += usd
-                s = self._mem.setdefault("__session__", Usage())
-                s.usd += usd
+                self._sessions[session] = self._sessions.get(session, 0.0) + usd
         return usd
 
-    def session_usd(self) -> float:
+    def session_usd(self, session: str = GLOBAL_SESSION) -> float:
         if self._redis is not None:
-            v = self._redis.hget(f"{self._ns}:__session__", "usd")
+            v = self._redis.hget(self._skey(session), "usd")
             return float(v) if v else 0.0
         with self._lock:
-            return self._mem.get("__session__", Usage()).usd
+            return self._sessions.get(session, 0.0)
+
+    def reset_session(self, session: str = GLOBAL_SESSION) -> None:
+        if self._redis is not None:
+            self._redis.delete(self._skey(session))
+        else:
+            with self._lock:
+                self._sessions.pop(session, None)
 
     def report(self) -> dict[str, Usage]:
         if self._redis is not None:
             out: dict[str, Usage] = {}
             for key in self._redis.scan_iter(f"{self._ns}:*"):
                 name = key.split(":", 1)[1] if isinstance(key, str) else key.decode().split(":", 1)[1]
+                if name.startswith("session:"):
+                    continue  # session counters aren't agents
                 h = self._redis.hgetall(key)
                 g = (lambda k: h.get(k) or h.get(k.encode()) if h else None)
                 out[name] = Usage(
