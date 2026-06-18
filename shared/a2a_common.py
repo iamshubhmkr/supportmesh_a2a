@@ -187,6 +187,24 @@ def make_app(card, handler: Handler):
         with use_incoming_context(request.headers):
             return await call_next(request)
 
+    @app.middleware("http")
+    async def _require_auth(request, call_next):
+        # When AUTH_SECRET is set, the A2A RPC endpoint requires a valid signed JWT.
+        # Health + the public Agent Card stay open (discovery). Added last so it runs
+        # first — reject before doing any work.
+        from shared.config import get_settings
+        from shared.auth import verify_token
+        secret = get_settings().auth_secret
+        if secret and request.method == "POST" and request.url.path == "/":
+            authz = request.headers.get("authorization", "")
+            token = authz[7:].strip() if authz[:7].lower() == "bearer " else ""
+            try:
+                verify_token(token, secret)
+            except Exception:
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
     @app.get("/health")
     async def health():
         return {"status": "ok", "agent": card.name}
@@ -214,6 +232,12 @@ async def call_peer_http(base_url: str, text: str, context_id: str,
     async def _inject_trace(request) -> None:
         # client half of trace propagation: stamp the current trace onto the request
         inject_headers(request.headers)
+        # attach a signed JWT when auth is enabled (front_desk is the only caller)
+        from shared.config import get_settings
+        secret = get_settings().auth_secret
+        if secret:
+            from shared.auth import make_token
+            request.headers["authorization"] = f"Bearer {make_token('front_desk', secret)}"
 
     # Use our own httpx client so we can inject W3C trace headers on every A2A call.
     httpx_client = httpx.AsyncClient(event_hooks={"request": [_inject_trace]})

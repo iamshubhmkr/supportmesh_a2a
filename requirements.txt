@@ -18,6 +18,9 @@ structlog>=24.1
 # --- LLM muscle (the only paid component) ---
 boto3>=1.34
 
+# --- per-department A2A auth (local shared-secret JWT; no managed IdP) ---
+PyJWT>=2.8
+
 # --- observability (optional at runtime; telemetry import is guarded) ---
 opentelemetry-sdk>=1.25
 opentelemetry-exporter-otlp-proto-http>=1.25

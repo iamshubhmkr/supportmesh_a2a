@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     # bounds the counter so it can never accumulate forever and brick the mesh.
     budget_window_seconds: int = Field(default=3600)
 
+    # --- Auth (per-department A2A) ---
+    # Shared HS256 secret; when set, cross-agent calls require a signed JWT.
+    # Blank (default) = open, so local dev/tests run without auth.
+    auth_secret: str = Field(default="")
+
     # --- Resilience ---
     delegate_timeout_seconds: float = Field(default=20.0)
     tool_retry_attempts: int = Field(default=3)

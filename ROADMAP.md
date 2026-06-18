@@ -190,7 +190,7 @@ solution and maps one-to-one onto A2A's `INPUT_REQUIRED`.
 
 ## Iteration 4 — Resilience & durable state 🔧 (was P5)
 
-> **STATUS: 🟡 in progress** (branch `iteration-0`). Done & tested:
+> **STATUS: ✅ DONE** (branch `iteration-0`). Done & tested:
 > - **Budget breaker fixed** — was a global lifetime counter that never reset (and
 >   would eventually permanently trip). Now a per-session counter with a TTL
 >   (rolling window), a `reset_session`, and a **pre-call cost estimate** so the
@@ -210,8 +210,12 @@ solution and maps one-to-one onto A2A's `INPUT_REQUIRED`.
 >   (default `memory`, so tests stay infra-free; compose sets redis). Tasks are
 >   serialized protobuf; a fakeredis test proves a task survives a simulated restart.
 >
-> **Remaining:** per-department JWT auth (card-declared scheme + server verify +
-> client attach), using a local shared secret (no managed IdP, per scope rules).
+> - **Per-department JWT auth** (`shared/auth.py`): when `AUTH_SECRET` is set, the
+>   A2A RPC endpoint requires a valid HS256 JWT (server middleware verifies; the
+>   client attaches one via the same httpx hook used for tracing). Health + the
+>   public Agent Card stay open for discovery. Default (no secret) runs open, so
+>   dev/tests are unaffected. Tests: unauthenticated → 401, health/card open,
+>   authenticated call succeeds. No managed IdP (scope rule) — a local shared secret.
 
 **Goal:** The mesh behaves under failure: timeouts, retries, degradation, surviving
 restarts, and a budget breaker that actually works.
@@ -299,7 +303,7 @@ restarts, and a budget breaker that actually works.
 - [x] `InMemoryTaskStore` → tasks don't survive restart — *It 4: Redis task store (gated by TASK_STORE_BACKEND), survives restart (fakeredis test)*
 - [x] Budget breaker is a global lifetime counter, no TTL/reset — *It 4: per-session + TTL + reset + pre-call estimate*
 - [x] No retries / circuit breaker / timeouts beyond a 20s wait — *It 4: retry+jitter, per-peer circuit breaker, configurable timeout, graceful degradation*
-- [ ] No cross-agent auth — *It 4 (remaining): per-dept JWT*
+- [x] No cross-agent auth — *It 4: shared-secret JWT on the RPC path (gated by AUTH_SECRET)*
 
 **Observability / eval**
 - [x] Trace-context helpers defined but never called — *It 1: injected on client, extracted on server, verified same trace_id across the hop*
