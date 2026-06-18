@@ -233,6 +233,28 @@ restarts, and a budget breaker that actually works.
 ---
 
 ## Iteration 5 — Observability, complete 📊 (was P6)
+
+> **STATUS: ✅ DONE** (branch `iteration-0`). Trace *propagation* landed in It 1;
+> this adds the detail:
+> - **Spans** on every LLM call (`llm.complete` with GenAI semantic-convention attrs:
+>   `gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.input/output_tokens`, plus
+>   `supportmesh.cost_usd`/`cache_hit`/`agent`) and every MCP call (`mcp.call_tool`
+>   with tool/server/transport), plus a `front_desk.handle` root span.
+> - **Cross-thread span linking**: Billing runs its graph in a worker thread (the
+>   It-3 interrupt isolation) and the MCP client uses worker threads too — the OTel
+>   context is now carried across both, so those spans stay in the one trace.
+>   Verified: a flagship resume turn is a single trace containing `front_desk.handle`
+>   + `llm.complete[billing]` (from Billing's worker thread) + `llm.complete[front_desk]`.
+> - **Cost-per-resolution**: Front Desk attaches `cost_usd` (the conversation's total
+>   LLM spend, from the per-session counter) to a resolved reply + the span. Required
+>   making the in-memory CostTracker a shared singleton so spend aggregates across the
+>   many short-lived LLMClient instances in one conversation (also tightens the It-4
+>   budget breaker in memory mode). Mock now records $0 (honest `make costs`).
+> - **Langfuse**: the GenAI spans export to Langfuse via OTLP (it ingests OTel) — a
+>   second exporter when `LANGFUSE_*` is set; no langfuse SDK, no invented APIs.
+> - **ChromaDB fallback** to TF-IDF now logs which backend was chosen + why.
+> Tests: in-memory span exporter asserts the LLM + MCP spans/attrs; cost-per-resolution present.
+
 **Goal:** You can *watch* the multi-agent flow — half the point of building it.
 
 **Tasks (pointers):**
@@ -307,12 +329,12 @@ restarts, and a budget breaker that actually works.
 
 **Observability / eval**
 - [x] Trace-context helpers defined but never called — *It 1: injected on client, extracted on server, verified same trace_id across the hop*
-- [ ] Langfuse declared but not integrated — *It 5*
+- [x] Langfuse declared but not integrated — *It 5: GenAI spans exported to Langfuse via OTLP (no SDK)*
 - [ ] Only 4 eval scenarios; no LLM judge; RAGAS needs a judge — *It 6*
 
 **Smaller polish**
 - [ ] Cache key ignores `temperature`/`max_tokens` — *It 1*
-- [ ] ChromaDB is ephemeral + silent TF-IDF fallback (no log) — *It 5*
+- [~] ChromaDB is ephemeral + silent TF-IDF fallback (no log) — *It 5: fallback now logs which backend + why; persistence still ephemeral*
 - [x] No agent healthchecks / readiness gating in compose — *It 0*
 - [x] `requirements.txt` extra: `[fastapi]` confirmed correct for 1.1.0 (CLAUDE.md note stale) — *It 0*
 - [x] `pytest -m unit/integration` selected zero tests (markers never applied) — *It 0*

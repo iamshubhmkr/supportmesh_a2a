@@ -58,16 +58,26 @@ async def _with_session(server_module: str, fn):
             return await fn(session)
 
 
-def _run(coro) -> Any:
+def _run(coro, span_name: str | None = None, span_attrs: dict | None = None) -> Any:
     """Run a coroutine to completion even when an event loop is already running on
-    this thread (agent handlers run inside one) — use a dedicated worker thread."""
+    this thread (agent handlers run inside one) — use a dedicated worker thread.
+
+    Captures the caller's OTel context and re-attaches it in the worker so the MCP
+    span joins the same trace instead of being orphaned by the thread boundary."""
+    from contextlib import nullcontext
+    from shared.telemetry import current_context, span, use_context
+
+    ctx = current_context()
     box: dict[str, Any] = {}
 
     def runner() -> None:
-        try:
-            box["value"] = asyncio.run(coro)
-        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
-            box["error"] = exc
+        with use_context(ctx):
+            cm = span(span_name, **(span_attrs or {})) if span_name else nullcontext()
+            with cm:
+                try:
+                    box["value"] = asyncio.run(coro)
+                except BaseException as exc:  # noqa: BLE001 - re-raised on caller thread
+                    box["error"] = exc
 
     t = threading.Thread(target=runner)
     t.start()
@@ -83,7 +93,8 @@ def list_tools(server_module: str) -> list[str]:
         tools = await session.list_tools()
         return [t.name for t in tools.tools]
 
-    return _run(_with_session(server_module, fn))
+    return _run(_with_session(server_module, fn), span_name="mcp.list_tools",
+                span_attrs={"mcp.server": server_module, "mcp.transport": "stdio"})
 
 
 def call_tool(server_module: str, tool: str, arguments: dict) -> Any:
@@ -95,4 +106,6 @@ def call_tool(server_module: str, tool: str, arguments: dict) -> Any:
             raise RuntimeError(f"MCP tool {tool!r} returned an error: {msg}")
         return _unwrap(res)
 
-    return _run(_with_session(server_module, fn))
+    return _run(_with_session(server_module, fn), span_name="mcp.call_tool",
+                span_attrs={"mcp.tool": tool, "mcp.server": server_module,
+                            "mcp.transport": "stdio"})

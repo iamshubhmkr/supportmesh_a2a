@@ -153,8 +153,18 @@ async def handle(text: str, context_id: str) -> DelegationResult:
     # WHY: run the checkpointed/interrupting graph in an executor thread so its
     # interrupt() context is isolated from any outer graph (in inproc mode Front
     # Desk runs us inside its own graph node) and the event loop isn't blocked.
+    # Carry the OTel context across the thread so Billing's LLM/MCP spans stay in
+    # the same trace.
+    from shared.telemetry import current_context, use_context
+
+    ctx = current_context()
+
+    def _job():
+        with use_context(ctx):
+            return _run_graph(text, context_id)
+
     loop = asyncio.get_running_loop()
-    out = await loop.run_in_executor(None, _run_graph, text, context_id)
+    out = await loop.run_in_executor(None, _job)
 
     interrupts = out.get("__interrupt__")
     if interrupts:

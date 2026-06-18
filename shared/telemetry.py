@@ -33,6 +33,17 @@ def init_tracing(service_name: str) -> None:
             provider.add_span_processor(
                 BatchSpanProcessor(OTLPSpanExporter(endpoint=s.otel_exporter_otlp_endpoint))
             )
+        # Langfuse ingests OTel GenAI spans directly — export to it too when
+        # configured (no langfuse SDK; the llm.complete spans carry gen_ai.* attrs).
+        if s.langfuse_host and s.langfuse_public_key and s.langfuse_secret_key:
+            import base64
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+            auth = base64.b64encode(
+                f"{s.langfuse_public_key}:{s.langfuse_secret_key}".encode()).decode()
+            provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(
+                endpoint=f"{s.langfuse_host.rstrip('/')}/api/public/otel/v1/traces",
+                headers={"Authorization": f"Basic {auth}"},
+            )))
         trace.set_tracer_provider(provider)
         _TRACER = trace.get_tracer(service_name)
     except Exception:
@@ -70,6 +81,36 @@ def extract_context(headers: dict):
         return extract(headers)
     except Exception:
         return None
+
+
+def current_context():
+    """Snapshot the active OTel context (to carry across a thread boundary)."""
+    try:
+        from opentelemetry import context as _ctx
+        return _ctx.get_current()
+    except Exception:
+        return None
+
+
+@contextmanager
+def use_context(ctx):
+    """Attach a previously-snapshotted OTel context for the duration of the block.
+
+    WHY: work that runs in a worker thread (Billing's graph, the MCP client) starts
+    with a fresh context, so its spans would be orphaned. Re-attaching the captured
+    context keeps them in the same trace. No-op without OpenTelemetry / ctx."""
+    if ctx is None:
+        yield
+        return
+    try:
+        from opentelemetry import context as _ctx
+        token = _ctx.attach(ctx)
+        try:
+            yield
+        finally:
+            _ctx.detach(token)
+    except Exception:
+        yield
 
 
 @contextmanager

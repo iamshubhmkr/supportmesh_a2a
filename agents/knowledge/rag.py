@@ -101,8 +101,13 @@ class _ChromaRetriever:
 
 
 def build_retriever():
+    import structlog
+    log = structlog.get_logger("knowledge.rag")
     chunks = _load_docs(get_settings().docs_path)
     try:
-        return _ChromaRetriever(chunks)        # preferred: real local embeddings
-    except Exception:
-        return _TfidfRetriever(chunks)         # fallback: zero extra deps
+        retriever = _ChromaRetriever(chunks)   # preferred: real local embeddings
+        log.info("retriever", backend="chroma+sentence-transformers", chunks=len(chunks))
+        return retriever
+    except Exception as e:                      # fallback: zero extra deps — but say so
+        log.warning("retriever_fallback", backend="tfidf", reason=str(e), chunks=len(chunks))
+        return _TfidfRetriever(chunks)

@@ -37,6 +37,36 @@ def _estimate_usd(model_id: str, system: str, messages: list[dict], max_tokens: 
     return price_for(model_id, in_chars // 4, max_tokens)
 
 
+def _set_attr(sp, key: str, value) -> None:
+    """Set a span attribute if tracing is active (sp is None when it isn't)."""
+    if sp is not None:
+        try:
+            sp.set_attribute(key, value)
+        except Exception:
+            pass
+
+
+def session_cost(session: str, redis_client=None) -> float:
+    """Total USD spent so far in a budget session (e.g. a conversation's context_id),
+    read from the same shared counter the budget breaker uses."""
+    return _default_tracker(get_settings(), redis_client).session_usd(session)
+
+
+_SHARED_TRACKER: CostTracker | None = None
+
+
+def _default_tracker(settings: Settings, redis_client) -> CostTracker:
+    """A process-shared CostTracker so per-session spend AGGREGATES across the many
+    short-lived LLMClient instances in one conversation (each graph node makes one).
+    With Redis it's shared via Redis; in memory mode it's a singleton."""
+    if redis_client is not None:
+        return CostTracker(redis_client, ttl_seconds=settings.budget_window_seconds)
+    global _SHARED_TRACKER
+    if _SHARED_TRACKER is None:
+        _SHARED_TRACKER = CostTracker(ttl_seconds=settings.budget_window_seconds)
+    return _SHARED_TRACKER
+
+
 class LLMClient:
     def __init__(self, agent: str, settings: Settings | None = None,
                  redis_client=None, cost_tracker: CostTracker | None = None,
@@ -47,42 +77,57 @@ class LLMClient:
         # caller can pass a context_id to get a per-conversation budget.
         self.session = session or GLOBAL_SESSION
         self._redis = redis_client
-        self.costs = cost_tracker or CostTracker(
-            redis_client, ttl_seconds=self.s.budget_window_seconds)
+        self.costs = cost_tracker or _default_tracker(self.s, redis_client)
         self._bedrock = None  # lazily created boto3 client
 
     # ---- public API ---------------------------------------------------------
     def complete(self, system: str, messages: list[dict], tier: str = "fast",
                  max_tokens: int = 1024, temperature: float = 0.2) -> str:
         """Return assistant text. `messages` = [{"role": "...", "text": "..."}]."""
+        from shared.telemetry import span
+
         model_id = self.s.model_reason if tier == "reasoning" else self.s.model_fast
+        # GenAI semantic-convention span attributes (visible in Jaeger).
+        with span("llm.complete", **{
+            "gen_ai.operation.name": "chat",
+            "gen_ai.system": self.s.llm_provider,
+            "gen_ai.request.model": model_id,
+            "supportmesh.agent": self.agent,
+        }) as sp:
+            # 1) cache (deterministic prompts only benefit, but safe for all)
+            ck = _cache_key(model_id, system, messages)
+            cached = self._cache_get(ck)
+            if cached is not None:
+                _set_attr(sp, "supportmesh.cache_hit", True)
+                return cached
+            _set_attr(sp, "supportmesh.cache_hit", False)
 
-        # 1) cache (deterministic prompts only benefit, but safe for all)
-        ck = _cache_key(model_id, system, messages)
-        cached = self._cache_get(ck)
-        if cached is not None:
-            return cached
+            # 2) dispatch
+            if self.s.llm_provider == "mock":
+                text, ti, to = _mock_complete(system, messages, model_id)
+            else:
+                # 3) budget breaker — only guards real spend. Estimate this call's
+                # cost and refuse BEFORE spending if it would cross the cap (so the
+                # crossing call can't slip through, unlike a purely after-the-fact check).
+                spent = self.costs.session_usd(self.session)
+                estimate = _estimate_usd(model_id, system, messages, max_tokens)
+                if spent + estimate >= self.s.max_session_usd:
+                    raise BudgetExceeded(
+                        f"session '{self.session}' spend {spent:.4f} + est {estimate:.4f} "
+                        f">= cap {self.s.max_session_usd}"
+                    )
+                text, ti, to = self._bedrock_complete(model_id, system, messages,
+                                                       max_tokens, temperature)
 
-        # 2) dispatch
-        if self.s.llm_provider == "mock":
-            text, ti, to = _mock_complete(system, messages, model_id)
-        else:
-            # 3) budget breaker — only guards real spend. Estimate this call's cost
-            # and refuse BEFORE spending if it would cross the cap (so the crossing
-            # call can't slip through, unlike a purely after-the-fact check).
-            spent = self.costs.session_usd(self.session)
-            estimate = _estimate_usd(model_id, system, messages, max_tokens)
-            if spent + estimate >= self.s.max_session_usd:
-                raise BudgetExceeded(
-                    f"session '{self.session}' spend {spent:.4f} + est {estimate:.4f} "
-                    f">= cap {self.s.max_session_usd}"
-                )
-            text, ti, to = self._bedrock_complete(model_id, system, messages,
-                                                   max_tokens, temperature)
-
-        self.costs.record(self.agent, model_id, ti, to, session=self.session)
-        self._cache_set(ck, text)
-        return text
+            # mock makes no real spend, so it must record $0 (keeps `make costs`
+            # honest); token counts are still recorded for visibility.
+            price_model = "mock" if self.s.llm_provider == "mock" else model_id
+            usd = self.costs.record(self.agent, price_model, ti, to, session=self.session)
+            _set_attr(sp, "gen_ai.usage.input_tokens", ti)
+            _set_attr(sp, "gen_ai.usage.output_tokens", to)
+            _set_attr(sp, "supportmesh.cost_usd", usd)
+            self._cache_set(ck, text)
+            return text
 
     # ---- cache helpers ------------------------------------------------------
     def _cache_get(self, key: str) -> str | None:

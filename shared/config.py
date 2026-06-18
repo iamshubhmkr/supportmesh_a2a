@@ -73,7 +73,11 @@ class Settings(BaseSettings):
 
     # --- Observability (optional; no-ops if endpoints absent) ---
     otel_exporter_otlp_endpoint: str = Field(default="")
+    # Langfuse ingests OpenTelemetry GenAI spans directly — when these are set, the
+    # llm.complete spans are also exported to Langfuse (no langfuse SDK needed).
     langfuse_host: str = Field(default="")
+    langfuse_public_key: str = Field(default="")
+    langfuse_secret_key: str = Field(default="")
     service_name: str = Field(default="supportmesh")
 
 

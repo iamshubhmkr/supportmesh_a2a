@@ -170,7 +170,26 @@ _GRAPH = _build_graph()
 
 
 async def handle_customer(text: str, context_id: str) -> dict:
-    """Entry point for the UI / customer-facing A2A server."""
+    """Entry point for the UI / customer-facing A2A server.
+
+    Wraps the turn in a span and, on a resolved turn, attaches cost-per-resolution
+    (the conversation's total LLM spend, read from the per-session counter)."""
+    from shared.telemetry import span
+    from shared.llm_client import session_cost
+
+    with span("front_desk.handle", **{"supportmesh.context_id": context_id or ""}) as sp:
+        result = await _handle_customer(text, context_id)
+        if not result.get("waiting_on"):
+            result["cost_usd"] = round(session_cost(context_id), 6)
+            if sp is not None:
+                try:
+                    sp.set_attribute("supportmesh.cost_usd", result["cost_usd"])
+                except Exception:
+                    pass
+        return result
+
+
+async def _handle_customer(text: str, context_id: str) -> dict:
     mem = _MEM.setdefault(context_id, {})
 
     # Resume: a peer was waiting for input — route this turn straight back to it,
