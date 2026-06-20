@@ -1,28 +1,116 @@
 # End-to-end scenarios for the system-level harness. Each scenario is a list of
-# customer turns plus expectations about routing / final state.
+# customer turns plus expectations about routing / final state. Categories: happy
+# paths, negotiation, multi-department, out-of-scope, and agent-down (degradation).
 scenarios:
+  # --- negotiation (the flagship) ---
   - name: double_charge_negotiation
     turns:
       - text: "I was charged twice for order #4521 and it still hasn't shipped."
-        expect_waiting_on: billing
         expect_departments: [billing, order]
+        expect_waiting_on: billing
       - text: "yes, it's 4242"
         expect_resolved: true
-        expect_contains_any: ["refund", "4242", "2499"]
+        expect_contains_any: ["refund", "2499", "headphones"]
 
-  - name: order_status_only
+  - name: double_charge_wrong_digits
+    turns:
+      - text: "I was double charged on order #4521, and where is it?"
+        expect_waiting_on: billing
+      - text: "the last four are 0000"
+        expect_resolved: true
+        expect_contains_any: ["match", "headphones"]
+
+  # --- order (happy) ---
+  - name: order_status_shipped
     turns:
       - text: "where is my order #4533?"
         expect_departments: [order]
         expect_resolved: true
+        expect_contains_any: ["keyboard", "shipped", "4533"]
 
+  - name: order_status_delivered
+    turns:
+      - text: "where is order #4490?"
+        expect_departments: [order]
+        expect_resolved: true
+        expect_contains_any: ["delivered", "4490", "usb"]
+
+  - name: track_package
+    turns:
+      - text: "can you track the package for order #4533?"
+        expect_departments: [order]
+        expect_resolved: true
+
+  # --- knowledge (policy) ---
   - name: return_policy
     turns:
       - text: "what's your return policy?"
         expect_departments: [knowledge]
         expect_resolved: true
+        expect_contains_any: ["30 day", "return", "refund"]
 
-  - name: out_of_scope
+  - name: warranty_question
+    turns:
+      - text: "is liquid damage covered by warranty?"
+        expect_departments: [knowledge]
+        expect_resolved: true
+        expect_contains_any: ["warranty", "damage", "cover"]
+
+  - name: returns_window
+    turns:
+      - text: "how many days do I have to return something?"
+        expect_departments: [knowledge]
+        expect_resolved: true
+
+  # --- billing (single) ---
+  - name: duplicate_check_no_dup
+    turns:
+      - text: "is there a duplicate charge on 4490?"
+        expect_departments: [billing]
+        expect_resolved: true
+        expect_contains_any: ["no duplicate", "checked"]
+
+  # --- multi-department (happy) ---
+  - name: billing_and_order_happy
+    turns:
+      - text: "I think I was overcharged and my package is late for #4490"
+        expect_departments: [billing, order]
+        expect_resolved: true
+
+  - name: refund_request_no_duplicate
+    turns:
+      - text: "please refund the payment on order 4533"
+        expect_departments: [billing, order]
+        expect_resolved: true
+
+  # --- out of scope / vague ---
+  - name: out_of_scope_jobs
     turns:
       - text: "do you have any job openings?"
-        expect_resolved: true   # knowledge fallback answers "not covered"
+        expect_departments: [knowledge]
+        expect_resolved: true
+
+  - name: vague_greeting
+    turns:
+      - text: "hi, I need some help please"
+        expect_departments: [knowledge]
+        expect_resolved: true
+
+  # --- agent down (graceful degradation) ---
+  - name: order_down_degrades
+    degradation: true
+    env: { ORDER_TOOL_FAIL: "1" }
+    turns:
+      - text: "where is my order #4533?"
+        expect_departments: [order]
+        expect_resolved: true
+        expect_contains_any: ["carrier", "unavailable", "temporarily"]
+
+  - name: order_down_during_multi
+    degradation: true
+    env: { ORDER_TOOL_FAIL: "1" }
+    turns:
+      - text: "I was overcharged and my package is late for #4490"
+        expect_departments: [billing, order]
+        expect_resolved: true
+        expect_contains_any: ["carrier", "unavailable", "no duplicate"]

@@ -166,7 +166,13 @@ def _mock_complete(system: str, messages: list[dict], model_id: str) -> tuple[st
     lo = last.lower()
     s_lo = system.lower()
 
-    if "classify" in s_lo or "route" in s_lo:
+    if "grade" in s_lo or "judge" in s_lo:
+        # deterministic stand-in judge: a substantive reply with no failure markers
+        # counts as resolving the issue. Real Bedrock does real grading.
+        bad = any(w in lo for w in ("couldn't", "could not", "didn't respond",
+                                    "unavailable", "proceed without", "no reply"))
+        out = json.dumps({"pass": len(last) > 20 and not bad})
+    elif "classify" in s_lo or "route" in s_lo:
         out = json.dumps({"departments": _mock_route(lo, system)})
     elif "synthesi" in s_lo or "merge" in s_lo or "final reply" in s_lo:
         out = ("Thanks for reaching out — here's what I found:\n" + last)

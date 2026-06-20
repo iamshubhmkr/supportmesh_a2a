@@ -267,6 +267,22 @@ restarts, and a budget breaker that actually works.
 ---
 
 ## Iteration 6 — Evaluation 📊 (was P7)
+
+> **STATUS: ✅ DONE** (branch `iteration-0`). `evals/run_e2e.py` rewritten into a
+> metrics harness over **15 scenarios** (negotiation, order/knowledge/billing happy
+> paths, multi-department, out-of-scope, and two agent-down degradation cases).
+> Reports **routing accuracy, resolution rate, LLM-judged task success (Haiku judge),
+> graceful-degradation rate, and latency**. The judge is deterministic under the mock
+> provider (a `_mock_complete` grade branch) so it runs at $0; real Bedrock does real
+> grading. Scenarios are isolated (per-scenario DB reseed — refunds mutate state —
+> plus memory/breaker/checkpointer resets). A **CI gate** (`test_eval_gate.py`) asserts
+> 100% checks / routing / resolution / degradation and ≥80% judged on mock, so a
+> regression fails the build. Current run: 40/40 checks, routing 100%, resolution 100%,
+> judged 13/15 (the two degradation scenarios are correctly judged "not fully resolved").
+>
+> RAGAS (`ragas_knowledge.py`) stays as-is: graceful without a judge LLM, meaningful
+> only against real Bedrock (it scores faithfulness/relevancy/context-precision).
+
 **Goal:** Prove the mesh works, with numbers.
 
 **Tasks (pointers):**
@@ -330,7 +346,7 @@ restarts, and a budget breaker that actually works.
 **Observability / eval**
 - [x] Trace-context helpers defined but never called — *It 1: injected on client, extracted on server, verified same trace_id across the hop*
 - [x] Langfuse declared but not integrated — *It 5: GenAI spans exported to Langfuse via OTLP (no SDK)*
-- [ ] Only 4 eval scenarios; no LLM judge; RAGAS needs a judge — *It 6*
+- [x] Only 4 eval scenarios; no LLM judge; RAGAS needs a judge — *It 6: 15 scenarios + Haiku judge + metrics + CI gate (RAGAS still needs real Bedrock)*
 
 **Smaller polish**
 - [ ] Cache key ignores `temperature`/`max_tokens` — *It 1*
