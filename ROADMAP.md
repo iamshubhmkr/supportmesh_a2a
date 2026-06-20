@@ -322,6 +322,15 @@ restarts, and a budget breaker that actually works.
 ---
 
 ## Iteration 8 — Polish 📦 (was P8)
+
+> **STATUS: ✅ DONE** (branch `iteration-0`). README updated to reflect what's
+> actually built (current `make` targets, a "What's built" capabilities snapshot,
+> ROADMAP pointer); the stale `a2a-sdk[http-server]` note in CLAUDE.md corrected to
+> the verified `[fastapi]`; and PROJECT_BIBLE §9 gained a "what I can now explain"
+> note for the v1→real work (A2A wire details, MCP handshake, durable HITL, one trace,
+> production muscle). Architecture diagram + flagship already in the README; a demo
+> GIF is the one asset that needs a screen recording (left to you).
+
 **Goal:** Portfolio-ready.
 
 **Tasks:** README + architecture diagram + demo GIF; finalize `PROJECT_BIBLE.md §9`

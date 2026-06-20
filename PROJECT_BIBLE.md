@@ -153,6 +153,29 @@ flowchart TB
 
 *Per-phase "what I can now explain" notes accumulate below:*
 
+**v1 → "make it real" (Iterations 0–7).** I can now explain, from working code:
+- **A2A on the wire** — why a card needs a `supported_interfaces` transport entry
+  (else the client raises "no compatible transports"), how the JSON-RPC response is a
+  *stream* of `StreamResponse` events (status/artifact/task/message), why the server
+  must enqueue a `Task` before any status event, and how a peer resumes a multi-turn
+  negotiation by carrying the `context_id`.
+- **MCP for real** — the stdio handshake (`initialize → list_tools → call_tool`) and
+  why it's "vertical" (agent→its own tools) versus A2A "horizontal" (agent→peers).
+- **Durable HITL** — a LangGraph `interrupt()` over a checkpointer *is* the same pause
+  as A2A `INPUT_REQUIRED`, with the `context_id` doubling as the checkpointer
+  `thread_id`; and why a nested interrupting graph must be isolated (run in a worker
+  thread) so its interrupt doesn't bubble to the outer graph.
+- **One trace** — W3C context injected on the client (httpx hook) and extracted on the
+  server (middleware), carried across worker-thread boundaries so even Billing's
+  thread-bound spans join the trace; GenAI semantic-convention attributes; Langfuse
+  ingesting the same OTel spans (no SDK).
+- **Production muscle** — a per-session budget breaker with a TTL + pre-call estimate;
+  retries+jitter / a per-peer circuit breaker / graceful degradation; a Redis task
+  store so tasks survive restart; per-department shared-secret JWT; and evaluating the
+  mesh as a system (routing accuracy, LLM-judged success, degradation rate, latency)
+  behind a CI gate. Deployment: ECS Fargate + Cloud Map, with Bedrock reached via the
+  task role — Bedrock is the model API the containers call, not a deploy target.
+
 ---
 
 ## 10. Glossary (Speaking-Playbook ready)

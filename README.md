@@ -43,17 +43,40 @@ synthesizes one reply.
 ## Quickstart (offline, zero AWS spend)
 
 ```bash
-make install
+make install     # local dev env: all agents + UI + tests + evals
 make seed
-make test        # 13 unit + integration tests, mock LLM
-make e2e         # system-level scenario harness -> 9/9
+make test        # unit tests (mocked boto3, zero spend)
+make itest       # integration: in-process AND real-HTTP A2A round trips
+make e2e         # 15-scenario metrics harness (routing / judge / degradation / latency)
 make demo        # scripted end-to-end conversation in the terminal
 make ui          # Streamlit chat + live A2A task board (in-process)
 ```
 
-Everything above runs with `LLM_PROVIDER=mock` and `A2A_MODE=inproc`: the whole
-mesh runs in one process with deterministic stand-in responses, so it works in
-CI with no credentials.
+Everything above runs with `LLM_PROVIDER=mock`: the deterministic stand-in
+provider means the whole suite (and the eval gate) runs in CI with **no
+credentials and zero Bedrock spend**. `make itest` boots the specialist agents as
+real uvicorn A2A servers and drives them over the genuine JSON-RPC protocol.
+
+## What's built
+
+The mesh is fully wired end-to-end (see [ROADMAP.md](ROADMAP.md) for the
+iteration-by-iteration build):
+
+- **A2A over the wire** — real Agent Card transport discovery, streaming task
+  lifecycle events, `context_id` carried across hops, parallel fan-out with merge,
+  multi-turn `INPUT_REQUIRED` negotiation, and **one trace_id across all services**.
+- **MCP for real** — Billing/Order call their tools over the genuine MCP stdio
+  protocol (`mcp_mode=stdio`); inproc direct-call stays the $0 test default.
+- **Durable agent state** — Billing is a checkpointed LangGraph whose verification
+  pause is a real `interrupt()`, with the A2A `context_id` as the checkpointer
+  `thread_id`; Redis-backed A2A task store survives restart.
+- **Resilience** — jittered retries, a per-peer circuit breaker, timeouts, and
+  graceful degradation (a down peer never hangs the reply).
+- **Cost & auth** — per-session budget breaker with a pre-call estimate;
+  per-department JWT on the A2A RPC path.
+- **Observability** — GenAI/MCP spans, cross-thread trace linking, cost-per-resolution,
+  Langfuse via OTLP.
+- **Evaluated as a system** — 15 scenarios with an LLM judge, gated in CI.
 
 ## Full mesh in Docker (real A2A + observability)
 
