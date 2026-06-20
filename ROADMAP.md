@@ -296,6 +296,20 @@ restarts, and a budget breaker that actually works.
 ---
 
 ## Iteration 7 — Deployment capstone 📦 (documented + artifacts)
+
+> **STATUS: ✅ DONE** (branch `iteration-0`). Added `deploy/`: a deployment guide
+> (`deploy/README.md`) that fixes the mental model (**you don't deploy *to* Bedrock —
+> Bedrock is the model API your containers call via the task role**), maps each local
+> compose piece to its AWS equivalent (ECS Fargate services, Cloud Map service
+> discovery for peer URLs, ElastiCache Redis, Secrets Manager for `AUTH_SECRET`,
+> CloudWatch logs), and lists the steps + cost/security notes. Plus committed,
+> JSON-validated artifacts: a **least-privilege Bedrock IAM policy** (Converse on just
+> the two Claude models + their cross-region inference profiles — noting profiles need
+> permission on both the profile and the underlying foundation-model ARNs), the ECS
+> task trust policy, and representative **Fargate task definitions** (front-desk client
+> with Cloud Map peer URLs; billing specialist with the Bedrock task role + Secrets
+> Manager + the seed entrypoint). No Kubernetes; not a standing deployment (cost).
+
 **Goal:** Understand how this runs in the cloud, without paying for an always-on env.
 
 **Tasks (pointers):**
