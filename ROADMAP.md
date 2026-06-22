@@ -128,7 +128,7 @@ Iteration 0 the wire *works*; here it becomes something you deeply understand.
 > `mcp_mode` now actually switches transports (inproc direct-call stays the
 > zero-overhead default for CI/dev). Tests prove the discovery handshake
 > (`list_tools` → `find_charges`,`issue_refund`), a real `call_tool` round trip,
-> and both agents resolving over stdio. Knowledge stays MCP-free (ChromaDB direct),
+> and both agents resolving over stdio. Knowledge stays MCP-free (embeds directly),
 > per the architecture rule. Per-call spawn is intentional and simple; a persistent
 > session is the production optimization (lands with the It-3 ReAct rebuild).
 
@@ -143,7 +143,7 @@ that the whole project is built to demonstrate.
 1. **Build the missing MCP client.** Implement `mcp_mode=stdio`: the Billing/Order agent spawns its `mcp_server.py` as a subprocess and talks the protocol — `stdio_client → ClientSession → list_tools() → call_tool()`. `[verify-sdk]` *(ref: `agents/billing/agent.py:41-49` — currently just calls `*_impl` directly)*
 2. **Make `mcp_mode` actually switch transports** (inproc direct-call for CI, stdio protocol for the real path) — mirror the dual-transport pattern A2A already uses.
 3. **Tool discovery as a first-class step.** Log/inspect the `list_tools()` handshake so you can *see* the schema the agent receives — that's the MCP learning moment.
-4. Keep **Knowledge framework- and MCP-free** (it uses ChromaDB directly — architecture rule). MCP is for Billing/Order only.
+4. Keep **Knowledge framework- and MCP-free** (it embeds directly — architecture rule). MCP is for Billing/Order only.
 
 **Exit:** Billing fetches charges and issues refunds **over MCP**; the `list_tools` handshake is visible in logs; `mcp_mode=inproc` still works for CI with zero spend.
 
@@ -297,7 +297,7 @@ restarts, and a budget breaker that actually works.
 **Tasks (pointers):**
 1. Expand `scenarios.yaml` from 4 to ~15 (happy paths, negotiation, agent-down, out-of-scope, ambiguous routing).
 2. **LLM-judged task success** (Haiku judge) — `run_e2e.py` currently does substring/state checks, not the judged metric the bible promises. *(ref: `evals/run_e2e.py:24-50`)*
-3. Wire **RAGAS** with a judge LLM for Knowledge retrieval quality (currently only runs if a judge is configured). *(ref: `evals/ragas_knowledge.py`)*
+3. Wire **RAGAS** with a judge LLM for Knowledge retrieval quality (currently only runs if a judge is configured). *(ref: `evals/ragas_collect.py` + `evals/ragas_score.py`)*
 4. Report routing accuracy, latency, graceful-degradation rate. Add a CI gate (mock/replay, $0 spend).
 
 **Exit:** `make e2e` reports task success / routing accuracy / latency over ~15 scenarios; RAGAS scores Knowledge; CI runs it at zero spend.

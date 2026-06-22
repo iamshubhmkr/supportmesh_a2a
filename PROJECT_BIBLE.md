@@ -64,7 +64,7 @@ flowchart TB
         O[Order Agent\nLangGraph · :8003] --> OMCP[MCP: orders SQLite,\ncarrier mock]
     end
     subgraph DOCS [Documentation]
-        K[Knowledge Agent\nplain boto3 · :8004] --> RAG[(ChromaDB + local\nsentence-transformers)]
+        K[Knowledge Agent\nplain boto3 · :8004] --> RAG[(Bedrock Titan embeddings\n+ in-memory cosine)]
     end
     FD <-->|A2A tasks + SSE| B
     FD <-->|A2A tasks + SSE| O
@@ -83,7 +83,7 @@ flowchart TB
 | Decision | Chosen | Rejected & why |
 |---|---|---|
 | LLM muscle | AWS Bedrock Converse, Haiku/Sonnet routing behind one client | Direct Anthropic API: Bedrock matches the author's enterprise pattern (IAM, VPC story) and interview audience. Local LLMs: quality floor too low for negotiation logic. |
-| Embeddings | Local sentence-transformers | Bedrock Titan: metered cost for zero learning delta; embeddings aren't this project's thesis. |
+| Embeddings | Bedrock Titan (`amazon.titan-embed-text-v2`) | Local models: a multi-GB torch download baked into every image; routing all heavy compute (LLM + embeddings) to Bedrock APIs keeps services light — the production-grade stance. Mock provider uses lexical TF-IDF for $0 offline tests. |
 | Inter-agent protocol | A2A 1.1.0 | Custom REST: no standard discovery/lifecycle/streaming, zero interview signal. LangGraph-everywhere: that's orchestration — defeats the thesis. |
 | Frameworks | LangGraph ×3 + one framework-free | A second framework (CrewAI etc.): thinner adoption; heterogeneity is proven *stronger* by "no framework at all." |
 | MCP topology | One MCP server per specialist | One global MCP server: recreates shared-everything; departments must own their tools. |
@@ -99,7 +99,7 @@ flowchart TB
 **P0 Scaffold.** Repo, compose (Redis/Jaeger/Langfuse healthy), `shared/llm_client.py` — Bedrock Converse wrapper with model routing, Redis L1 cache, per-agent cost counters, budget breaker — fully unit-tested against mocked boto3. Seed SQLite + RAG corpus.
 *Unlock:* "my cost-control layer is code, not a slide."
 
-**P1 Knowledge Agent — first A2A server.** Card, `AgentExecutor`, RAG (chunk → embed locally → ChromaDB → retrieve → Bedrock synthesis with citations), artifact emission.
+**P1 Knowledge Agent — first A2A server.** Card, `AgentExecutor`, RAG (chunk → embed via Bedrock Titan → in-memory cosine retrieve → Bedrock synthesis with citations; lexical TF-IDF in mock), artifact emission.
 *Unlock:* the protocol's server side with zero framework noise; every lifecycle state explainable.
 
 **P2 Front Desk — first A2A client.** Card discovery, capability matching from card contents, task submission, reply synthesis. LangGraph: classify → route → delegate → respond.
@@ -147,7 +147,7 @@ flowchart TB
 ## 9. Interview Narrative (grows one paragraph per completed phase)
 
 **60-second pitch:**
-> "My earlier projects went deep on multi-agent *orchestration* — agents inside one runtime. SupportMesh answers the next architectural question: what happens when agents belong to *different teams*? I built a support mesh of four independently deployed agent services — Front Desk, Billing, Order, Knowledge — that discover each other via Agent Cards and collaborate over the A2A protocol, each using MCP for its own department's tools. Bedrock is the only paid component, behind a client that enforces Haiku/Sonnet routing, caching, and a budget breaker; everything else — Redis, ChromaDB, Jaeger, Langfuse — runs locally in Docker. The system does parallel delegation, multi-turn `INPUT_REQUIRED` negotiation relayed to the customer, JWT auth between departments, circuit-breaking on dead agents, and one trace ID end-to-end across all four services. I evaluated it as a *system*: task success, routing accuracy, graceful-degradation rate — and cost per resolution."
+> "My earlier projects went deep on multi-agent *orchestration* — agents inside one runtime. SupportMesh answers the next architectural question: what happens when agents belong to *different teams*? I built a support mesh of four independently deployed agent services — Front Desk, Billing, Order, Knowledge — that discover each other via Agent Cards and collaborate over the A2A protocol, each using MCP for its own department's tools. Bedrock is the only paid component, behind a client that enforces Haiku/Sonnet routing, caching, and a budget breaker; everything else — Redis, Jaeger, Langfuse — runs locally in Docker. The system does parallel delegation, multi-turn `INPUT_REQUIRED` negotiation relayed to the customer, JWT auth between departments, circuit-breaking on dead agents, and one trace ID end-to-end across all four services. I evaluated it as a *system*: task success, routing accuracy, graceful-degradation rate — and cost per resolution."
 
 **Anticipated follow-ups → where answers live:** why not one agent with all tools (§2.4) · MCP vs A2A overlap (§2.3) · task surviving a crash (P5) · cross-service tracing (P6) · adding a fifth department (P2 demo) · what breaks at 100× (§7) · hardest part (write honestly when you know).
 
@@ -210,18 +210,18 @@ All of the above is encapsulated in `shared/a2a_common.py` so SDK churn touches 
 - All four agents (Front Desk, Billing, Order, Knowledge) with real Agent Cards.
 - Front Desk orchestration as a **LangGraph** graph (classify -> delegate in parallel -> collate), discovery from peer cards, multi-turn resume.
 - Billing + Order as **LangGraph** state machines, each with its **own FastMCP server** (`find_charges`/`issue_refund` with idempotency; `track_order` with injectable failure).
-- Knowledge agent as a deliberately **framework-free** RAG loop (ChromaDB + local sentence-transformers when present; pure-Python TF-IDF fallback otherwise — **no Bedrock embeddings**).
+- Knowledge agent as a deliberately **framework-free** RAG loop (Bedrock Titan embeddings + in-memory cosine; lexical TF-IDF in mock — no local ML deps).
 - `shared/llm_client.py`: Bedrock Converse + mock provider, Haiku/Sonnet routing, Redis L1 cache, and a **budget breaker** that raises before any paid call past `MAX_SESSION_USD`.
 - `shared/costs.py`: per-agent token/USD counters (Redis-backed, in-memory fallback).
 - `shared/telemetry.py`: OpenTelemetry init + W3C trace-context propagation (no-op safe).
-- **13 passing tests** (unit + flagship double-charge integration scenario) and a **system-level eval harness** (`evals/run_e2e.py`) scoring routing/negotiation/resolution at 9/9.
-- FastAPI HTTP surface verified via TestClient: card route 200, `/health`, full negotiation-and-refund over `/chat`.
-- Full Docker assets: per-agent Dockerfiles, `docker-compose.yml` (4 agents + Redis + Jaeger + Langfuse + Streamlit UI), `Makefile`.
+- **46 passing tests** (unit + real-HTTP A2A round trips + MCP-stdio + checkpointer/`interrupt()` + resilience + trace/observability + JWT auth) and a **15-scenario eval harness** (`evals/run_e2e.py`) at 100% checks / 87% LLM-judged, gated in CI (`.github/workflows/ci.yml`).
+- Real A2A over HTTP verified end-to-end (client→server JSON-RPC), incl. the flagship multi-turn resume; `mcp_mode=stdio` implemented (`shared/mcp_client.py`) and tested.
+- Full Docker assets: per-agent Dockerfiles (all lean — no torch), `docker-compose.yml` (4 agents + Redis + Jaeger + Langfuse + Streamlit UI), `Makefile`; a single agent image was built + run over real A2A.
 
 **Needs your machine / credentials to exercise end-to-end:**
 - **Live Bedrock**: set `LLM_PROVIDER=bedrock` + AWS creds. (Offline runs use the mock provider, so token/USD figures are zero until you flip this.)
-- **Full 4-container mesh over real A2A** (`A2A_MODE=http`), **Jaeger** traces, **self-hosted Langfuse**: `docker compose up --build`. Compose is written but no Docker daemon was exercised here.
-- **RAGAS** judge scores (`evals/ragas_knowledge.py`): meaningful only with a judge LLM (Bedrock); offline it verifies wiring.
-- **stdio MCP transport** (`MCP_MODE=stdio`): FastMCP servers run as real `mcp.run()` processes in Docker; the default in-process path calls the same tool logic directly.
+- **Full 4-container `docker compose up`** (`A2A_MODE=http`) with **Jaeger** + **self-hosted Langfuse**: validated piece-wise (lean images build; one agent ran over real A2A), but the whole-mesh `compose up` is yours to run.
+- **RAGAS** scores (isolated env — `make eval-env` → `ragas_collect.py` / `ragas_score.py`): judge + embeddings are Bedrock, so real numbers need AWS creds; collect + dataset assembly are verified offline at $0.
+- **Live Bedrock** generally: real LLM prose + Titan embeddings + the `make smoke` check all need AWS creds (mock/TF-IDF stand-ins keep everything $0 until then).
 
 **Known caveat:** in `inproc` mode without Redis, each agent's `LLMClient` keeps its own in-memory `CostTracker`, so `make costs` aggregates across agents only when Redis is up (under compose). By design — Redis is the shared ledger.

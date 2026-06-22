@@ -93,7 +93,7 @@ supportmesh/
 │   ├── order/        (same shape as billing)
 │   └── knowledge/    main.py · agent.py (plain boto3) · rag/ · Dockerfile
 ├── data/             seed.sql · docs/ (RAG corpus)
-├── evals/            scenarios.yaml · run_e2e.py · ragas_knowledge.py
+├── evals/            scenarios.yaml · run_e2e.py · ragas_collect.py · ragas_score.py (isolated)
 ├── ui/               app.py (Streamlit chat + live A2A task board)
 └── tests/            unit/ · integration/ · conftest.py
 ```

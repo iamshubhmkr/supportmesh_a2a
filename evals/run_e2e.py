@@ -9,7 +9,8 @@ reports:
   * latency                 — wall-clock per scenario.
 
 Set LLM_PROVIDER=bedrock to score against the real model. RAGAS (Knowledge retrieval
-quality) lives in ragas_knowledge.py. `run_all()` returns the metrics so the CI gate
+quality) lives in ragas_collect.py + ragas_score.py (isolated env). `run_all()`
+returns the metrics so the CI gate
 (tests/integration/test_eval_gate.py) can assert on them at zero spend.
 """
 from __future__ import annotations

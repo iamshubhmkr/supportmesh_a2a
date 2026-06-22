@@ -1,7 +1,7 @@
-# Base runtime deps — used by the billing / order / front_desk images.
-# Knowledge (RAG) and the UI add their own extras (requirements-knowledge.txt,
-# requirements-ui.txt); local dev/test/eval extras live in requirements-dev.txt.
-# Keeping this lean keeps the non-RAG images small and fast to build (no torch).
+# Base runtime deps — used by ALL agent images (billing / order / front_desk /
+# knowledge). Embeddings are a Bedrock Titan API call, so even Knowledge needs no
+# torch/chromadb. The UI adds only Streamlit (requirements-ui.txt); local dev/test
+# extras live in requirements-dev.txt. Lean by design — no heavy local ML anywhere.
 
 # --- core protocol + agent runtime ---
 a2a-sdk[fastapi]==1.1.0
