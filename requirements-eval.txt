@@ -1,0 +1,13 @@
+# RAGAS evaluation — ISOLATED env, do NOT mix with the agent runtime.
+#
+# ragas pins an older langchain that conflicts with the agents' langchain 1.x
+# (pulled by langgraph 1.x), so it lives in its own venv. Build with:
+#   make eval-env        # creates .venv-eval and installs this file
+# then:
+#   make ragas-collect   # main env  -> evals/ragas_dataset.json
+#   make ragas-score     # .venv-eval -> RAGAS scores (needs AWS creds for the judge)
+ragas==0.2.15
+datasets
+langchain-aws            # ChatBedrockConverse — the judge (uses your AWS creds/role)
+langchain-huggingface    # HuggingFaceEmbeddings — local sentence-transformers (no Titan)
+sentence-transformers

@@ -25,8 +25,12 @@ class BudgetExceeded(RuntimeError):
     """Raised before a paid LLM call when the session cost cap is hit."""
 
 
-def _cache_key(model_id: str, system: str, messages: list[dict]) -> str:
-    blob = json.dumps([model_id, system, messages], sort_keys=True, default=str)
+def _cache_key(model_id: str, system: str, messages: list[dict],
+               max_tokens: int = 1024, temperature: float = 0.2) -> str:
+    # include max_tokens + temperature so calls that differ only in those params
+    # don't collide on the same cache entry.
+    blob = json.dumps([model_id, system, messages, max_tokens, temperature],
+                      sort_keys=True, default=str)
     return "llm:" + hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -95,7 +99,7 @@ class LLMClient:
             "supportmesh.agent": self.agent,
         }) as sp:
             # 1) cache (deterministic prompts only benefit, but safe for all)
-            ck = _cache_key(model_id, system, messages)
+            ck = _cache_key(model_id, system, messages, max_tokens, temperature)
             cached = self._cache_get(ck)
             if cached is not None:
                 _set_attr(sp, "supportmesh.cache_hit", True)

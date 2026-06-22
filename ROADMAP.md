@@ -280,8 +280,17 @@ restarts, and a budget breaker that actually works.
 > regression fails the build. Current run: 40/40 checks, routing 100%, resolution 100%,
 > judged 13/15 (the two degradation scenarios are correctly judged "not fully resolved").
 >
-> RAGAS (`ragas_knowledge.py`) stays as-is: graceful without a judge LLM, meaningful
-> only against real Bedrock (it scores faithfulness/relevancy/context-precision).
+> **RAGAS (real library, isolated env):** ragas pins an old langchain that conflicts
+> with the agents' langchain 1.x (via langgraph 1.x), so it lives in its own
+> `.venv-eval` (`requirements-eval.txt`, built by `make eval-env`) and the two hand
+> off through a JSON file: `ragas_collect.py` (main env → `ragas_dataset.json`) →
+> `ragas_score.py` (eval env → `evaluate`). Judge = Bedrock (langchain-aws
+> `ChatBedrockConverse`); embeddings = local sentence-transformers (never Titan).
+> `ragas_score.py` shims the `langchain_community.chat_models.vertexai` path ragas
+> still imports but recent langchain-community removed (we use Bedrock, not VertexAI).
+> Verified: collect builds a well-formed dataset at $0 (test); score imports ragas +
+> assembles the dataset and degrades cleanly without a judge. Real scores need
+> `make eval-env` + AWS creds. Nothing here ships in the agent Docker images.
 
 **Goal:** Prove the mesh works, with numbers.
 

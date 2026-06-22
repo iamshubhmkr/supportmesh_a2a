@@ -1,6 +1,7 @@
-.PHONY: install seed up infra down test itest e2e smoke costs ui demo fmt
+.PHONY: install seed up infra down test itest e2e smoke costs ui demo fmt \
+	eval-env ragas-collect ragas-score
 
-install:       ## local dev env: all agents + UI + tests + evals
+install:       ## local dev env: all agents + UI + tests + system harness
 	pip install -r requirements-dev.txt
 
 seed:
@@ -26,6 +27,15 @@ e2e:           ## scenario harness (respects LLM_PROVIDER; mock by default)
 
 smoke:         ## one real Bedrock Converse call to prove the paid path (needs AWS creds)
 	PYTHONPATH=. python scripts/bedrock_smoke.py
+
+eval-env:      ## one-time: create the isolated RAGAS venv (separate from langchain 1.x)
+	python3 -m venv .venv-eval && .venv-eval/bin/pip install -U pip && .venv-eval/bin/pip install -r requirements-eval.txt
+
+ragas-collect: ## (main env) Knowledge agent RAG outputs -> evals/ragas_dataset.json
+	PYTHONPATH=. python evals/ragas_collect.py
+
+ragas-score:   ## (.venv-eval) score the dataset with RAGAS (needs AWS creds for the judge)
+	.venv-eval/bin/python evals/ragas_score.py
 
 costs:         ## per-agent spend from Redis (always exits cleanly, even if Redis is down)
 	PYTHONPATH=. python scripts/costs.py

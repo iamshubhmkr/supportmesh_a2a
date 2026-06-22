@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Lean test deps: base runtime + test tooling only — NO torch/chromadb (the
+      # RAG layer falls back to TF-IDF), NO AWS. The whole suite runs on the mock
+      # provider, so CI spends $0 on Bedrock.
+      - name: Install
+        run: pip install -r requirements.txt pytest pytest-asyncio fakeredis pyyaml
+
+      - name: Seed business data
+        run: PYTHONPATH=. python data/seed_db.py
+
+      - name: Unit + integration tests (mock LLM, real in-proc + HTTP A2A + MCP stdio)
+        run: PYTHONPATH=. pytest -q
+
+      - name: System eval harness (15 scenarios, must pass on mock)
+        run: PYTHONPATH=. python evals/run_e2e.py

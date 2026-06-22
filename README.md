@@ -76,7 +76,9 @@ iteration-by-iteration build):
   per-department JWT on the A2A RPC path.
 - **Observability** — GenAI/MCP spans, cross-thread trace linking, cost-per-resolution,
   Langfuse via OTLP.
-- **Evaluated as a system** — 15 scenarios with an LLM judge, gated in CI.
+- **Evaluated as a system** — 15 scenarios with an LLM judge, gated in CI; plus
+  **RAGAS** for Knowledge RAG quality (faithfulness/relevancy/precision) in an
+  isolated eval env.
 
 ## Full mesh in Docker (real A2A + observability)
 
@@ -116,7 +118,7 @@ breakdown of what's tested offline vs what needs your AWS/Docker environment.
 shared/        config, llm_client, costs, schemas, telemetry, a2a_common
 agents/        front_desk/ billing/ order/ knowledge/  (each: card, agent, main, Dockerfile)
 data/          seed.sql, seed_db.py, docs/ (policy corpus)
-evals/         scenarios.yaml, run_e2e.py, ragas_knowledge.py
+evals/         scenarios.yaml, run_e2e.py (system harness), ragas_collect.py + ragas_score.py (RAGAS, isolated env)
 ui/            app.py (Streamlit)
 tests/         unit/ + integration/
 .claude/       Claude Code scaffold (rules, commands, subagents)
