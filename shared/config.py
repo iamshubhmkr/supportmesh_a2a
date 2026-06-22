@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     aws_region: str = Field(default="us-east-1")
     model_fast: str = Field(default="us.anthropic.claude-3-5-haiku-20241022-v1:0")
     model_reason: str = Field(default="us.anthropic.claude-sonnet-4-20250514-v1:0")
+    # Embeddings are a Bedrock call too (Titan) — no local model download. The mock
+    # provider uses a lexical retriever so tests stay $0 and offline.
+    embed_model: str = Field(default="amazon.titan-embed-text-v2:0")
 
     # --- Cost guardrails ---
     max_session_usd: float = Field(default=1.00)

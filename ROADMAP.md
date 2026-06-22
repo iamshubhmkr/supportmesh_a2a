@@ -285,7 +285,7 @@ restarts, and a budget breaker that actually works.
 > `.venv-eval` (`requirements-eval.txt`, built by `make eval-env`) and the two hand
 > off through a JSON file: `ragas_collect.py` (main env → `ragas_dataset.json`) →
 > `ragas_score.py` (eval env → `evaluate`). Judge = Bedrock (langchain-aws
-> `ChatBedrockConverse`); embeddings = local sentence-transformers (never Titan).
+> `ChatBedrockConverse`); embeddings = Bedrock Titan (`BedrockEmbeddings`) — no torch.
 > `ragas_score.py` shims the `langchain_community.chat_models.vertexai` path ragas
 > still imports but recent langchain-community removed (we use Bedrock, not VertexAI).
 > Verified: collect builds a well-formed dataset at $0 (test); score imports ragas +
@@ -381,8 +381,8 @@ restarts, and a budget breaker that actually works.
 - [x] Only 4 eval scenarios; no LLM judge; RAGAS needs a judge — *It 6: 15 scenarios + Haiku judge + metrics + CI gate (RAGAS still needs real Bedrock)*
 
 **Smaller polish**
-- [ ] Cache key ignores `temperature`/`max_tokens` — *It 1*
-- [~] ChromaDB is ephemeral + silent TF-IDF fallback (no log) — *It 5: fallback now logs which backend + why; persistence still ephemeral*
+- [x] Cache key ignores `temperature`/`max_tokens` — *fixed (post-roadmap): key now includes both*
+- [x] ChromaDB ephemeral / heavy local embeddings — *post-roadmap: embeddings moved to Bedrock Titan (shared/embeddings.py); dropped chromadb + sentence-transformers/torch; mock uses lexical TF-IDF. Knowledge image is now base-only.*
 - [x] No agent healthchecks / readiness gating in compose — *It 0*
 - [x] `requirements.txt` extra: `[fastapi]` confirmed correct for 1.1.0 (CLAUDE.md note stale) — *It 0*
 - [x] `pytest -m unit/integration` selected zero tests (markers never applied) — *It 0*

@@ -5,9 +5,10 @@
 #   make eval-env        # creates .venv-eval and installs this file
 # then:
 #   make ragas-collect   # main env  -> evals/ragas_dataset.json
-#   make ragas-score     # .venv-eval -> RAGAS scores (needs AWS creds for the judge)
+#   make ragas-score     # .venv-eval -> RAGAS scores (needs AWS creds)
+#
+# Judge LLM + embeddings are BOTH Bedrock (no torch / sentence-transformers), so
+# this env stays light — langchain-aws provides ChatBedrockConverse + BedrockEmbeddings.
 ragas==0.2.15
 datasets
-langchain-aws            # ChatBedrockConverse — the judge (uses your AWS creds/role)
-langchain-huggingface    # HuggingFaceEmbeddings — local sentence-transformers (no Titan)
-sentence-transformers
+langchain-aws

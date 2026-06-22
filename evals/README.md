@@ -24,19 +24,20 @@ The two environments never mix — they hand off through a JSON file:
  ┌───────────────────────┐  json    ┌───────────────────────────┐
  │ ragas_collect.py      │ ───────► │ ragas_score.py            │
  │ Knowledge agent → rows│ dataset  │ ragas.evaluate(...)       │
- └───────────────────────┘          │  judge=Bedrock, embeds=ST │
+ └───────────────────────┘          │  judge+embeds=Bedrock  │
                                      └───────────────────────────┘
 ```
 
 ```bash
-make eval-env        # one-time: create .venv-eval from requirements-eval.txt (heavy: torch)
+make eval-env        # one-time: create .venv-eval from requirements-eval.txt (light — no torch)
 make ragas-collect   # main env  -> writes evals/ragas_dataset.json  ($0, mock answers ok)
-make ragas-score     # .venv-eval -> RAGAS scores   (needs AWS creds: the judge is Bedrock)
+make ragas-score     # .venv-eval -> RAGAS scores   (needs AWS creds: judge + embeddings are Bedrock)
 ```
 
 Notes:
-- **Judge = Bedrock** (langchain-aws `ChatBedrockConverse`); **embeddings = local
-  sentence-transformers** (never Bedrock Titan, per the cost doctrine).
+- **Judge = Bedrock** (langchain-aws `ChatBedrockConverse`); **embeddings = Bedrock
+  Titan** (langchain-aws `BedrockEmbeddings`) — no local model download, so the eval
+  env is light (no torch).
 - `ragas_score.py` shims `langchain_community.chat_models.vertexai` — a path recent
   langchain-community removed but ragas still imports; we never use VertexAI.
 - Nothing here is installed in the agent Docker images — it's offline dev/CI tooling.

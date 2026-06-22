@@ -97,8 +97,9 @@ In Docker each agent is its **own container** reached over HTTP A2A
 
 ## Design doctrine
 
-- **Bedrock is the only paid component.** Everything else (Redis, ChromaDB,
-  embeddings, Jaeger, Langfuse) is local/free. Cost controls are **code, not
+- **Bedrock is the only paid component** — the LLM **and** embeddings (Titan) both
+  go to Bedrock APIs so the services stay light (no torch / local models); Redis,
+  Jaeger, and Langfuse are local/free. Cost controls are **code, not
   slides**: `shared/llm_client.py` enforces a per-session budget breaker, an L1
   cache, and Haiku-by-default / Sonnet-only-for-merging routing;
   `shared/costs.py` tracks per-agent token + USD spend.

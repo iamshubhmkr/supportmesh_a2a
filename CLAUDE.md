@@ -26,8 +26,8 @@
 | Concern | Implementation | Cost |
 |---|---|---|
 | LLM inference | **AWS Bedrock** via `boto3` `bedrock-runtime` **Converse API** — Claude Haiku for routing/classification, Claude Sonnet for reasoning/synthesis (model routing like NeuroSQL pattern) | metered — minimize |
-| Embeddings | **Local `sentence-transformers`** (e.g. `all-MiniLM-L6-v2`) — NOT Bedrock Titan | free |
-| Vector store | **ChromaDB**, local Docker volume | free |
+| Embeddings | **AWS Bedrock Titan** (`amazon.titan-embed-text-v2`) via `shared/embeddings.py` — keep services light, no local model download | metered (cheap) |
+| Vector store | **In-memory cosine** over the small policy corpus (Titan vectors); mock mode uses a lexical TF-IDF retriever | free |
 | Cache | **Redis** local container — L1 response cache + task state + idempotency keys | free |
 | Business data | **SQLite** seeded files mounted into containers | free |
 | Containers | **Docker Compose**, Docker Desktop personal license, public base images | free |
@@ -52,7 +52,7 @@ Customer message: *"I was charged twice for order #4521 and it still hasn't ship
 | **Front Desk** | Customer Experience | 8001 | LangGraph | Owns the conversation; decomposes issues; discovers specialists via Agent Cards; delegates A2A tasks (parallel where independent); relays `INPUT_REQUIRED` questions to the customer; merges artifacts into one reply. |
 | **Billing** | Finance | 8002 | LangGraph | Charge investigation, refunds with idempotency keys. Tools via its own MCP server (payments SQLite, refund API mock). |
 | **Order** | Logistics | 8003 | LangGraph | Shipment status, ETAs, address changes. Own MCP server (orders SQLite, carrier mock with injectable latency/failure). |
-| **Knowledge** | Documentation | 8004 | **Plain `boto3` loop — no framework** | RAG over product docs/policies (ChromaDB + local embeddings). Framework-free on purpose: proves A2A doesn't care what's inside an agent. |
+| **Knowledge** | Documentation | 8004 | **Plain `boto3` loop — no framework** | RAG over product docs/policies (Bedrock Titan embeddings + in-memory cosine). Framework-free on purpose: proves A2A doesn't care what's inside an agent. |
 
 Each agent = own FastAPI service + Dockerfile + Agent Card at `/.well-known/agent-card.json` (+ own MCP server for Billing/Order).
 
@@ -68,7 +68,7 @@ Each agent = own FastAPI service + Dockerfile + Agent Card at `/.well-known/agen
 | LLM | **AWS Bedrock Converse API** via `shared/llm_client.py` | Haiku/Sonnet routing per §2. |
 | Service shell | **FastAPI** + uvicorn | health + card + A2A routes mounted together. |
 | State/cache | **Redis 7** | task persistence, L1 cache, cost counters, idempotency. |
-| RAG | **ChromaDB + sentence-transformers (local)** | |
+| RAG | **Bedrock Titan embeddings + in-memory cosine** (mock: lexical TF-IDF) — no local ML deps | |
 | Tracing | **OpenTelemetry → Jaeger** + **Langfuse (self-hosted)** | one trace ID across all four services. |
 | Eval | **RAGAS** (Knowledge) + custom e2e scenario harness | |
 | Packaging | **Docker Compose** | `docker compose up` = whole mesh. |

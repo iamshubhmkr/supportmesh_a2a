@@ -1,8 +1,8 @@
 """Retrieval for the Knowledge Agent.
 
-Prefers ChromaDB + sentence-transformers (local, free). If those aren't
-installed (e.g. minimal CI), falls back to a pure-Python TF-IDF cosine
-retriever so the agent still works. Either way: NO Bedrock embeddings.
+Production: Bedrock Titan embeddings (shared/embeddings.py) + in-memory cosine — no
+local model download. Mock/offline: a dependency-free TF-IDF lexical retriever, so
+tests run $0 and offline. No torch / sentence-transformers / chromadb.
 """
 from __future__ import annotations
 
@@ -73,41 +73,43 @@ class _TfidfRetriever:
         return [c for c in scored[:k] if c["score"] > 0] or scored[:1]
 
 
-class _ChromaRetriever:
-    """Local sentence-transformers embeddings into an in-memory Chroma collection."""
+class _BedrockRetriever:
+    """Bedrock Titan embeddings + in-memory cosine search.
+
+    No local model download — embedding is a Bedrock API call (shared/embeddings.py).
+    The corpus is small, so an in-memory vector list beats standing up a vector DB.
+    """
 
     def __init__(self, chunks: list[dict]):
-        import chromadb
-        from sentence_transformers import SentenceTransformer
-
-        self.model = SentenceTransformer("all-MiniLM-L6-v2")
-        self.client = chromadb.Client()
-        self.col = self.client.get_or_create_collection("policies")
-        embeds = self.model.encode([c["text"] for c in chunks]).tolist()
-        self.col.add(
-            ids=[c["id"] for c in chunks],
-            embeddings=embeds,
-            documents=[c["text"] for c in chunks],
-            metadatas=[{"source": c["source"]} for c in chunks],
-        )
+        from shared.embeddings import EmbeddingsClient
+        self.chunks = chunks
+        self._client = EmbeddingsClient(agent="knowledge", session="knowledge-index")
+        self.vecs = self._client.embed([c["text"] for c in chunks])
 
     def search(self, query: str, k: int = 3) -> list[dict]:
-        q = self.model.encode([query]).tolist()
-        res = self.col.query(query_embeddings=q, n_results=k)
-        out = []
-        for doc, meta, dist in zip(res["documents"][0], res["metadatas"][0], res["distances"][0]):
-            out.append({"text": doc, "source": meta["source"], "score": 1.0 - dist})
-        return out
+        from shared.embeddings import EmbeddingsClient, cosine
+        q = EmbeddingsClient(agent="knowledge").embed([query])[0]
+        scored = sorted(
+            ({**c, "score": cosine(q, v)} for c, v in zip(self.chunks, self.vecs)),
+            key=lambda c: c["score"], reverse=True,
+        )
+        return [c for c in scored[:k] if c["score"] > 0] or scored[:1]
 
 
 def build_retriever():
+    """Bedrock Titan embeddings in production; a dependency-free lexical retriever in
+    mock mode (offline, $0, and good enough for the small policy corpus)."""
     import structlog
     log = structlog.get_logger("knowledge.rag")
-    chunks = _load_docs(get_settings().docs_path)
-    try:
-        retriever = _ChromaRetriever(chunks)   # preferred: real local embeddings
-        log.info("retriever", backend="chroma+sentence-transformers", chunks=len(chunks))
-        return retriever
-    except Exception as e:                      # fallback: zero extra deps — but say so
-        log.warning("retriever_fallback", backend="tfidf", reason=str(e), chunks=len(chunks))
-        return _TfidfRetriever(chunks)
+    s = get_settings()
+    chunks = _load_docs(s.docs_path)
+    if s.llm_provider == "bedrock":
+        try:
+            retriever = _BedrockRetriever(chunks)
+            log.info("retriever", backend="bedrock-titan", chunks=len(chunks))
+            return retriever
+        except Exception as e:  # noqa: BLE001 - never let retrieval hard-fail
+            log.warning("retriever_fallback", backend="tfidf", reason=str(e), chunks=len(chunks))
+    else:
+        log.info("retriever", backend="tfidf(mock)", chunks=len(chunks))
+    return _TfidfRetriever(chunks)

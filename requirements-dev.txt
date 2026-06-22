@@ -2,7 +2,8 @@
 # Use this for a local venv:  pip install -r requirements-dev.txt
 # NOTE: RAGAS is NOT here — it conflicts with langchain 1.x and lives in its own
 # env (requirements-eval.txt -> `make eval-env`). See evals/README.md.
--r requirements-knowledge.txt
+# No torch/chromadb either — embeddings are a Bedrock Titan API call.
+-r requirements.txt
 streamlit>=1.34
 pyyaml>=6.0
 pytest>=8.0

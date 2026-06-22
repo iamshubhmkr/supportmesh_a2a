@@ -1,7 +1,7 @@
 """Score evals/ragas_dataset.json with RAGAS. Runs in the ISOLATED .venv-eval.
 
   judge LLM  -> AWS Bedrock via langchain-aws ChatBedrockConverse (needs AWS creds)
-  embeddings -> local sentence-transformers (never Bedrock Titan, per the doctrine)
+  embeddings -> AWS Bedrock Titan via langchain-aws BedrockEmbeddings (no local model)
 
 Build the env once with `make eval-env`, then `make ragas-score`. This script lives
 in a separate venv because ragas's langchain pin conflicts with the agents' stack.
@@ -46,9 +46,10 @@ def main() -> int:
         print("RAGAS metrics require an LLM judge — set AWS creds and retry.")
         return 2
 
-    from langchain_huggingface import HuggingFaceEmbeddings
-    embeddings = LangchainEmbeddingsWrapper(
-        HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2"))
+    from langchain_aws import BedrockEmbeddings
+    embeddings = LangchainEmbeddingsWrapper(BedrockEmbeddings(
+        model_id=os.getenv("EMBED_MODEL", "amazon.titan-embed-text-v2:0"),
+        region_name=region))
 
     dataset = EvaluationDataset(samples=[
         SingleTurnSample(

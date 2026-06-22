@@ -1,7 +1,9 @@
 FROM python:3.11-slim
 WORKDIR /app
-COPY requirements.txt requirements-knowledge.txt ./
-RUN pip install --no-cache-dir -r requirements-knowledge.txt
+# Knowledge needs no extra deps now — embeddings are a Bedrock Titan API call
+# (no torch / sentence-transformers / chromadb), so it's a base-only image.
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 COPY shared/ ./shared/
 COPY agents/ ./agents/
 COPY data/ ./data/

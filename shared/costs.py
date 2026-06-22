@@ -12,6 +12,7 @@ from dataclasses import dataclass
 PRICES = {
     "haiku": {"in": 0.80, "out": 4.00},
     "sonnet": {"in": 3.00, "out": 15.00},
+    "titan-embed": {"in": 0.02, "out": 0.0},   # Titan Text Embeddings v2
     "mock": {"in": 0.0, "out": 0.0},
 }
 
@@ -22,6 +23,8 @@ def price_for(model_id: str, in_tokens: int, out_tokens: int) -> float:
         key = "haiku"
     elif "sonnet" in model_id:
         key = "sonnet"
+    elif "titan" in model_id or "embed" in model_id:
+        key = "titan-embed"
     p = PRICES[key]
     return (in_tokens / 1_000_000) * p["in"] + (out_tokens / 1_000_000) * p["out"]
 
