@@ -148,15 +148,12 @@ def _make_task_store():
 
     s = get_settings()
     if s.task_store_backend == "redis":
-        try:
-            import redis
+        from shared.redis_util import redis_or_none
+        client = redis_or_none(s.redis_url, feature="task_store")
+        if client is not None:
             from shared.task_store import RedisTaskStore
-            client = redis.from_url(s.redis_url, socket_connect_timeout=1)
-            client.ping()
             logger.info("task_store", backend="redis")
             return RedisTaskStore(client)
-        except Exception as exc:  # noqa: BLE001 - degrade to memory if Redis is down
-            logger.warning("task_store_fallback", error=str(exc))
     return InMemoryTaskStore()
 
 

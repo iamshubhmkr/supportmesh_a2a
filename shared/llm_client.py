@@ -53,10 +53,31 @@ def _set_attr(sp, key: str, value) -> None:
 def session_cost(session: str, redis_client=None) -> float:
     """Total USD spent so far in a budget session (e.g. a conversation's context_id),
     read from the same shared counter the budget breaker uses."""
-    return _default_tracker(get_settings(), redis_client).session_usd(session)
+    s = get_settings()
+    return _default_tracker(s, redis_client or _default_redis(s)).session_usd(session)
 
 
 _SHARED_TRACKER: CostTracker | None = None
+
+# tri-state: None = not attempted yet; False = attempted and unreachable (don't
+# re-pay the connect timeout on every LLM call); a client = connected.
+_DEFAULT_REDIS: Any = None
+
+
+def _default_redis(settings: Settings):
+    """Process-wide Redis client for the LLM layer when CACHE_BACKEND=redis.
+
+    WHY: without this, the L1 cache and the Redis cost counters were dead code in
+    the running mesh — every agent constructed LLMClient() bare, spend stayed in
+    process memory, and `make costs` read an empty Redis after a live demo. Same
+    try-once-then-degrade pattern as the task store."""
+    global _DEFAULT_REDIS
+    if settings.cache_backend != "redis":
+        return None
+    if _DEFAULT_REDIS is None:
+        from shared.redis_util import redis_or_none
+        _DEFAULT_REDIS = redis_or_none(settings.redis_url, feature="llm") or False
+    return _DEFAULT_REDIS or None
 
 
 def _default_tracker(settings: Settings, redis_client) -> CostTracker:
@@ -80,8 +101,10 @@ class LLMClient:
         # the budget session: defaults to a single global rolling window, but a
         # caller can pass a context_id to get a per-conversation budget.
         self.session = session or GLOBAL_SESSION
-        self._redis = redis_client
-        self.costs = cost_tracker or _default_tracker(self.s, redis_client)
+        # explicit redis_client wins (tests); otherwise CACHE_BACKEND=redis wires
+        # the shared client so cache + counters + budget span all agent processes.
+        self._redis = redis_client if redis_client is not None else _default_redis(self.s)
+        self.costs = cost_tracker or _default_tracker(self.s, self._redis)
         self._bedrock = None  # lazily created boto3 client
 
     # ---- public API ---------------------------------------------------------
