@@ -176,6 +176,28 @@ flowchart TB
   behind a CI gate. Deployment: ECS Fargate + Cloud Map, with Bedrock reached via the
   task role — Bedrock is the model API the containers call, not a deploy target.
 
+**Hardening pass (July 2026).** I can now explain:
+- **Why guardrails must be wired, not just written** — the L1 cache and Redis cost
+  counters existed but no call site passed a Redis client, so in compose every agent
+  kept spend in its own process memory and `make costs` read an empty Redis. One
+  `CACHE_BACKEND=redis` chokepoint fix made the cache, the per-agent counters, and
+  the *cross-service* per-session budget breaker real. Lesson: a guardrail you've
+  never seen fire is a hypothesis, not a control.
+- **Restart-safe pauses, both halves** — the flagship pause lives in two places:
+  Front Desk's `waiting_on`/`prior_results` memory and Billing's `interrupt()`
+  checkpoint. Both now persist to Redis (a custom `RedisPickleSaver`, because
+  `langgraph-checkpoint-redis` needs Redis Stack modules stock redis:7 doesn't have),
+  and a fakeredis test rebuilds each from Redis mid-negotiation to prove it.
+- **Live streaming end-to-end** — the peer's real A2A `TaskStatusUpdate` stream is
+  forwarded through Front Desk's SSE endpoint to the browser, so the task board
+  shows `submitted → working → input_required` the moment each event crosses the
+  wire; and why blocking boto3 calls must leave the event loop (`asyncio.to_thread`)
+  before any of that can stay responsive.
+- **Discovery as an ongoing activity** — cards are re-fetched on a TTL (a peer that
+  was down at startup becomes routable without a restart), and when auth is on the
+  card *declares* the bearer-JWT scheme, so requirements are discovered from the
+  card rather than from a 401.
+
 ---
 
 ## 10. Glossary (Speaking-Playbook ready)

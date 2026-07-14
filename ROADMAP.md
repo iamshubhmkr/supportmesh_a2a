@@ -358,7 +358,8 @@ restarts, and a budget breaker that actually works.
 - [x] Cards declared no transport interface → `no compatible transports found` — *It 0*
 - [x] `await client.send_message` (async generator) + stream parsed only `task` — *It 0*
 - [x] Executor emitted status before enqueuing the Task — *It 0*
-- [ ] Parallel merge loses the Order result when Billing pauses — *It 1*
+- [x] Parallel merge loses the Order result when Billing pauses — *It 1 (done; flagship merges refund + ETA)*
+- [x] Redis never wired into LLMClient/EmbeddingsClient → L1 cache dead, `make costs` empty after a compose demo, budget breaker per-process only — *hardening pass: `CACHE_BACKEND=redis` chokepoint wiring*
 
 **Protocols (the learning core)**
 - [x] No MCP client exists; `mcp_mode` never read — *It 2: stdio client; agents call tools over the protocol*
@@ -367,7 +368,7 @@ restarts, and a budget breaker that actually works.
 
 **Agent internals**
 - [~] Graphs are hand-rolled; no ReAct / `interrupt()` / checkpointer — *It 3: checkpointer + interrupt() done; ReAct deferred to live Bedrock*
-- [x] `_MEM` dicts instead of durable checkpointed state — *It 3: Billing on a checkpointer (FD dict stays; durability via It 4 task store)*
+- [x] `_MEM` dicts instead of durable checkpointed state — *It 3: Billing on a checkpointer; hardening pass: FD memory AND Billing checkpoints persist to Redis (TASK_STORE_BACKEND=redis) — both halves of a pause survive a restart (fakeredis-proven)*
 
 **Resilience / state**
 - [x] `InMemoryTaskStore` → tasks don't survive restart — *It 4: Redis task store (gated by TASK_STORE_BACKEND), survives restart (fakeredis test)*
@@ -388,8 +389,13 @@ restarts, and a budget breaker that actually works.
 - [x] `pytest -m unit/integration` selected zero tests (markers never applied) — *It 0*
 - [x] Shared seeded DB leaked refunds across tests (now reseeded per test) — *It 0*
 - [x] compose `env_file: .env` was required → `make up` would fail without it — *It 0*
-- [ ] Blocking boto3 / sync Redis / `graph.invoke` inside async handlers — *It 3/4*
+- [x] Blocking boto3 / sync Redis / `graph.invoke` inside async handlers — *hardening pass: `acomplete`/`to_thread` in Knowledge + FD resume; Billing already ran in an executor; sync graph nodes run off-loop under `ainvoke`*
+- [x] UI task board was post-hoc — *hardening pass: `POST /chat/stream` SSE forwards the peers' real A2A lifecycle events live; Streamlit consumes it in docker mode*
+- [x] Discovery cached cards forever (down-at-startup peer never routable) — *hardening pass: DISCOVERY_TTL_SECONDS re-fetch*
+- [x] Card didn't declare the JWT requirement — *hardening pass: bearer-JWT security scheme on the card when AUTH_SECRET is set; JWT `sub` names the actual caller*
 - [ ] Duplicate detection keys on amount only — *It 1 (optional)*
+- [ ] Persistent MCP session (per-call spawn = handshake per tool call) — *deferred*
+- [ ] Cancellation flow + MCP resources/prompts — *nice-to-have protocol surface*
 
 ---
 
