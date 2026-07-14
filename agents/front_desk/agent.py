@@ -82,6 +82,29 @@ _BREAKER = CircuitBreaker(
     reset_seconds=get_settings().circuit_reset_seconds,
 )
 
+# Live task-board feed: per-context sinks that receive delegation lifecycle events
+# as they happen (the SSE endpoint registers a queue here). In http mode these are
+# the REAL A2A stream events from the peer; inproc emits delegated -> terminal.
+_EVENT_SINKS: dict[str, object] = {}
+
+
+def subscribe_events(context_id: str, sink) -> None:
+    _EVENT_SINKS[context_id] = sink
+
+
+def unsubscribe_events(context_id: str) -> None:
+    _EVENT_SINKS.pop(context_id, None)
+
+
+def _emit_event(context_id: str, event: dict) -> None:
+    sink = _EVENT_SINKS.get(context_id)
+    if sink is None:
+        return
+    try:
+        sink(event)  # sinks must be non-blocking (e.g. asyncio.Queue.put_nowait)
+    except Exception:  # noqa: BLE001 - a broken listener must never fail a turn
+        pass
+
 
 class FState(TypedDict, total=False):
     text: str
@@ -99,8 +122,10 @@ async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
     # circuit breaker: if this peer has been failing, skip it and degrade now rather
     # than wait out another timeout on a service that's clearly down.
     if _BREAKER.is_open(dept):
+        _emit_event(context_id, {"agent": dept, "state": "failed"})
         return DelegationResult(agent=dept, state="failed",
             text=f"The {dept} service is temporarily unavailable, so I'm proceeding without it.")
+    _emit_event(context_id, {"agent": dept, "state": "delegated"})
     try:
         if s.a2a_mode == "http":
             # endpoint comes from config-driven discovery, not a hardcoded map, so a
@@ -109,7 +134,10 @@ async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
             if not url:
                 raise RuntimeError(f"no endpoint configured for {dept}")
             res = await asyncio.wait_for(
-                call_peer_http(url, text, context_id), timeout=s.delegate_timeout_seconds)
+                call_peer_http(url, text, context_id,
+                               # forward the peer's REAL lifecycle stream to the board
+                               on_event=lambda ev: _emit_event(context_id, {"agent": dept, **ev})),
+                timeout=s.delegate_timeout_seconds)
             # call_peer_http labels the result with the peer URL; normalize to the
             # department name so collate()/resume can key on it.
             res.agent = dept
@@ -119,12 +147,15 @@ async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
                 raise RuntimeError(f"{dept} is not registered")
             res = await asyncio.wait_for(
                 handler(text, context_id), timeout=s.delegate_timeout_seconds)
+            # inproc peers don't stream; report the terminal state ourselves
+            _emit_event(context_id, {"agent": dept, "state": res.state})
         # the peer answered (even a clean failed/rejected means it's up) -> close circuit
         _BREAKER.record_success(dept)
         return res
     except Exception as e:
         # transport error / timeout / peer down -> count against the breaker + degrade
         _BREAKER.record_failure(dept)
+        _emit_event(context_id, {"agent": dept, "state": "failed"})
         return DelegationResult(agent=dept, state="failed",
             text=f"The {dept} service didn't respond ({type(e).__name__}); I'll proceed without it.")
 
