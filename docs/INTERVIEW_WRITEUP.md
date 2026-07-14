@@ -66,8 +66,10 @@ Front Desk code changes. Then **classification**: Haiku, the cheap model, maps
 the message to departments — billing and order here.
 
 Then it **fans out in parallel** — `asyncio.gather` over two A2A calls. Each
-call is a streaming request: I watch the task walk the protocol lifecycle,
-`SUBMITTED → WORKING → …`, live on a Streamlit task board.
+call is a streaming request, and the stream goes all the way to the browser:
+Front Desk forwards each peer's real A2A lifecycle events over an SSE endpoint,
+so the Streamlit task board shows `SUBMITTED → WORKING → …` the moment each
+event crosses the wire — genuinely live, not replayed after the turn.
 
 **Order** comes back COMPLETED: packed, not yet shipped, with the tracking info
 as a structured artifact.
@@ -146,7 +148,15 @@ container — so cost control is enforced in code, not documented:
 
 Embeddings follow the same doctrine: Bedrock Titan instead of local
 sentence-transformers, which dropped torch from the images — the Billing image
-builds in about 48 seconds."
+builds in about 48 seconds.
+
+One honest story I like telling here: on a full audit I discovered the cache
+and the Redis counters were **dead code in the running mesh** — no call site
+ever passed a Redis client, so each process kept spend in its own memory and
+`make costs` read an empty Redis. One chokepoint fix (`CACHE_BACKEND=redis`)
+made the cache, the counters, and a genuinely *cross-service* per-conversation
+budget real — plus a test that proves the guardrail engages. Lesson: a
+guardrail you've never seen fire is a hypothesis, not a control."
 
 > **Land:** "'How do you control spend across a multi-agent system?' has a code
 > answer here, not a slide answer."
@@ -162,10 +172,15 @@ hammering the dead peer, half-opening after a cooldown. The customer gets a
 partial answer with an honest note, never a hang. Retries use exponential
 backoff **with jitter**, and only on idempotent operations — the carrier read
 retries; a refund never blind-retries, it relies on its idempotency key.
-A2A tasks live in a **Redis-backed task store**, so an INPUT_REQUIRED
-negotiation survives a service restart. And cross-agent calls carry a
-per-department **JWT** — card and health stay open for discovery, the RPC
-endpoint requires auth.
+And the mid-negotiation pause is restart-safe end to end — three pieces of
+state, all in Redis behind one knob: the **A2A task store**, Front Desk's
+**waiting_on/prior_results memory**, and Billing's **interrupt checkpoints**
+(a custom saver over stock Redis, because `langgraph-checkpoint-redis` needs
+Redis Stack modules). Kill either container between the two turns and the
+resume still completes — there's a fakeredis test that proves it. Cross-agent
+calls carry a per-department **JWT** — card and health stay open for
+discovery, the RPC endpoint requires auth, and the card itself declares the
+bearer-JWT scheme so peers learn the requirement from discovery, not a 401.
 
 For observability: **one W3C trace context** is injected on every outgoing A2A
 call and extracted by middleware on the other side, so a single Jaeger trace
@@ -228,6 +243,7 @@ customers on it."
 3. **Cost:** one chokepoint, Haiku-default routing, Redis cache, pre-call
    budget breaker, $0 mock CI.
 4. **Resilience:** timeout → circuit breaker → graceful degradation; retries
-   only on idempotent ops; tasks survive restarts in Redis.
+   only on idempotent ops; the whole pause (task store + Front Desk memory +
+   Billing checkpoints) survives restarts in Redis.
 5. **Proof:** 15-scenario judged eval + RAGAS + CI gate; one Jaeger trace
    across all four services; five real wire bugs found and fixed.

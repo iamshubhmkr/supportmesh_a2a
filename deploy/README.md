@@ -85,6 +85,17 @@ aws ecs register-task-definition --cli-input-json file://deploy/ecs/taskdef-fron
 - **Security:** no static AWS keys anywhere — the task role is the credential. JWT
   `AUTH_SECRET` and Langfuse keys come from Secrets Manager. Agents run in private
   subnets; only the UI (or an ALB in front of Front Desk) is public.
-- **State:** task defs here seed SQLite onto ephemeral disk for the demo; a real
-  deployment gives Billing/Order their own managed DB (RDS/Aurora) and points
-  `TASK_STORE_BACKEND=redis` at ElastiCache so A2A tasks survive task replacement.
+- **State (two different kinds — don't conflate them):**
+  1. *Mesh state* (A2A tasks, Front Desk pause memory, Billing interrupt
+     checkpoints, cost counters, L1 cache) already lives in **Redis** behind two
+     env knobs — `TASK_STORE_BACKEND=redis` + `CACHE_BACKEND=redis` pointed at
+     ElastiCache. This is the state that matters for the flagship demo: a Fargate
+     task getting replaced mid-negotiation resumes cleanly.
+  2. *Business data* (the orders/payments SQLite) is demo seed data — the task
+     defs reseed it onto ephemeral disk at container start, which is the right
+     default (each demo starts clean, $0). If you want writes (refunds) to
+     survive task replacement, mount an **EFS volume** for the `.db` file — a
+     task-def change, no code change. **RDS/Aurora is deliberately out of scope**
+     (CLAUDE.md scope rule: no Postgres) — it would also mean real code changes
+     (SQLite driver → SQL engine per department). Say it as the production path;
+     don't build it for this portfolio.
