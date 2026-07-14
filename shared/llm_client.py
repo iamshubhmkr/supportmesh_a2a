@@ -166,7 +166,7 @@ class LLMClient:
     def _cache_set(self, key: str, value: str) -> None:
         if self._redis is None:
             return
-        self._redis.setex(key, self.s.cache_ttl_seconds, value)
+        self._redis.set(key, value, ex=self.s.cache_ttl_seconds)
 
     # ---- bedrock ------------------------------------------------------------
     def _bedrock_complete(self, model_id, system, messages, max_tokens, temperature):

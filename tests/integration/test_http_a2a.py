@@ -135,7 +135,7 @@ async def test_flagship_double_charge_over_http(http_mesh):
     from agents.front_desk.agent import handle_customer, _MEM
 
     ctx = "http-flagship"
-    _MEM.pop(ctx, None)
+    _MEM.clear(ctx)
 
     t1 = await handle_customer(
         "I was charged twice for order #4521 and it still hasn't shipped.", ctx)

@@ -77,7 +77,7 @@ async def run_scenario(sc: dict) -> ScenarioResult:
     # isolate scenarios: fresh business data (refunds mutate it), conversation
     # memory, breaker, and the Billing checkpointer.
     _reseed_quiet()
-    _MEM.pop(ctx, None)
+    _MEM.clear(ctx)
     _BREAKER.reset()
     reset_billing()
 
