@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 class DelegationResult(BaseModel):
     """What Front Desk gets back from one specialist task."""
     agent: str
-    state: str               # completed | input_required | failed | rejected
+    state: str               # completed | input_required | failed | rejected | canceled | auth_required
     text: str = ""           # human-readable summary / question
     artifact: dict | None = None
     # ordered A2A lifecycle states observed over the wire (e.g. submitted, working,

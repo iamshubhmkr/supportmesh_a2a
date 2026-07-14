@@ -156,6 +156,18 @@ class LLMClient:
             self._cache_set(ck, text)
             return text
 
+    async def acomplete(self, system: str, messages: list[dict], tier: str = "fast",
+                        max_tokens: int = 1024, temperature: float = 0.2) -> str:
+        """complete() off the event loop.
+
+        WHY: boto3 and the Redis cache are blocking, but A2A handlers are async —
+        a live Bedrock call would stall the whole service's event loop for seconds
+        (async-first rule). to_thread copies contextvars, so the llm.complete span
+        stays in the caller's trace."""
+        import asyncio
+        return await asyncio.to_thread(self.complete, system, messages, tier=tier,
+                                       max_tokens=max_tokens, temperature=temperature)
+
     # ---- cache helpers ------------------------------------------------------
     def _cache_get(self, key: str) -> str | None:
         if self._redis is None:

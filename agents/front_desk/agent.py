@@ -255,8 +255,11 @@ async def _handle_customer(text: str, context_id: str) -> dict:
         prior = [DelegationResult(**d) for d in mem.get("prior_results", [])]
         merged = prior + [result]
         _MEM.set(context_id, {"waiting_on": None, "prior_results": []})
+        # WHY: this path runs directly on the event loop (not inside a graph node
+        # the way collate() does), so the blocking Sonnet call goes off-loop.
+        reply = await asyncio.to_thread(_synthesize, merged, context_id)
         return {
-            "reply": _synthesize(merged, context_id),
+            "reply": reply,
             "results": [r.model_dump() for r in merged],
             "waiting_on": None,
         }
