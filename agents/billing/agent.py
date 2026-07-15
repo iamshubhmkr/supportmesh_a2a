@@ -11,8 +11,9 @@ used as the checkpointer thread_id, so the durable graph state resumes across A2
 turns — INPUT_REQUIRED on the wire and interrupt() in the graph are the same pause.
 
 Tool access respects mcp_mode: stdio = real MCP protocol, inproc = direct call.
-State durability: MemorySaver here (resumes across turns in-process); a Redis-backed
-checkpointer (survives restart) lands in the hardening iteration.
+State durability: with TASK_STORE_BACKEND=redis the checkpointer persists to Redis
+(shared/checkpoint.py), so a pause survives a Billing restart; otherwise in-memory
+(resumes across turns within the process — the infra-free test default).
 """
 from __future__ import annotations
 
@@ -22,7 +23,6 @@ import uuid
 from typing import TypedDict
 
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import interrupt, Command
 
 from shared.a2a_common import register_peer
@@ -128,8 +128,10 @@ def _build_graph():
     g.add_edge("parse_order", "investigate")
     g.add_edge("investigate", END)
     # checkpointer makes the graph durable + resumable across turns; thread_id is
-    # the A2A context_id (set in handle()).
-    return g.compile(checkpointer=MemorySaver())
+    # the A2A context_id (set in handle()). With TASK_STORE_BACKEND=redis the
+    # checkpoints live in Redis, so the interrupt() pause survives a restart.
+    from shared.checkpoint import durable_checkpointer
+    return g.compile(checkpointer=durable_checkpointer("billing:checkpoints"))
 
 
 _GRAPH = _build_graph()

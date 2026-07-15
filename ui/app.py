@@ -29,14 +29,41 @@ if "board" not in st.session_state:
 
 def _ask(text: str) -> dict:
     if FRONT_DESK_URL:
-        import httpx
-        r = httpx.post(f"{FRONT_DESK_URL}/chat",
-                       json={"text": text, "context_id": st.session_state.ctx}, timeout=60)
-        return r.json()
+        return _ask_stream(text)
     # local inproc
     import agents.front_desk.main  # noqa: F401
     from agents.front_desk.agent import handle_customer
-    return asyncio.run(handle_customer(text, st.session_state.ctx))
+    with st.spinner("Front Desk is coordinating the team…"):
+        return asyncio.run(handle_customer(text, st.session_state.ctx))
+
+
+def _ask_stream(text: str) -> dict:
+    """Consume Front Desk's SSE endpoint: every delegation lifecycle event renders
+    the moment it happens (submitted -> working -> completed over real A2A), then
+    the final reply arrives in the `done` event."""
+    import json
+
+    import httpx
+
+    final: dict = {}
+    with st.status("Front Desk is coordinating the team…", expanded=True) as status:
+        with httpx.stream(
+            "POST", f"{FRONT_DESK_URL}/chat/stream",
+            json={"text": text, "context_id": st.session_state.ctx}, timeout=120,
+        ) as r:
+            event = None
+            for line in r.iter_lines():
+                if line.startswith("event: "):
+                    event = line[len("event: "):].strip()
+                elif line.startswith("data: "):
+                    data = json.loads(line[len("data: "):])
+                    if event == "done":
+                        final = data
+                    elif "state" in data:
+                        st.write(f"`{data.get('agent', '?')}` → {data['state']}")
+        status.update(label="Resolved" if not final.get("waiting_on")
+                      else "Waiting on more info from you", state="complete")
+    return final
 
 
 chat_col, board_col = st.columns([3, 2])
@@ -50,8 +77,7 @@ with chat_col:
         st.session_state.history.append(("user", prompt))
         with st.chat_message("user"):
             st.write(prompt)
-        with st.spinner("Front Desk is coordinating the team…"):
-            out = _ask(prompt)
+        out = _ask(prompt)
         reply = out.get("reply", "(no reply)")
         st.session_state.history.append(("assistant", reply))
         with st.chat_message("assistant"):

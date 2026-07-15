@@ -40,8 +40,10 @@ class EmbeddingsClient:
         if cost_tracker is not None:
             self.costs = cost_tracker
         else:
-            from shared.llm_client import _default_tracker  # lazy: avoid import cycle
-            self.costs = _default_tracker(self.s, None)
+            # lazy: avoid import cycle. Same Redis wiring as the LLM chokepoint so
+            # Titan embedding spend shows up in `make costs` too.
+            from shared.llm_client import _default_redis, _default_tracker
+            self.costs = _default_tracker(self.s, _default_redis(self.s))
         self._bedrock = None
 
     def embed(self, texts: list[str]) -> list[list[float]]:

@@ -42,7 +42,21 @@ class Settings(BaseSettings):
     # --- Infra (all local/free) ---
     redis_url: str = Field(default="redis://localhost:6379/0")
     # A2A task persistence: "memory" (default; lost on restart) or "redis" (durable).
+    # Also gates the other durable state: Front Desk conversation memory and the
+    # Billing checkpointer — one knob for "state survives a restart".
     task_store_backend: str = Field(default="memory")
+    # LLM-layer Redis wiring: "memory" (default; unit tests stay infra-free) or
+    # "redis" — the L1 response cache, the per-agent cost counters (`make costs`)
+    # and the shared per-session budget counter all live in REDIS_URL. Compose
+    # sets redis; without it each process keeps its own in-memory counters and
+    # the budget breaker can only see one process's spend.
+    cache_backend: str = Field(default="memory")
+    # How long a paused conversation (waiting_on / prior_results) is kept.
+    conversation_ttl_seconds: int = Field(default=86400)
+    # How long discovered Agent Cards are trusted before re-fetching, so a peer
+    # that was down at startup (or a newly added one) becomes routable without a
+    # Front Desk restart. 0 = cache forever.
+    discovery_ttl_seconds: float = Field(default=30.0)
 
     # --- Transport modes ---
     # inproc = single-process (tests/dev): peers called via the local registry.

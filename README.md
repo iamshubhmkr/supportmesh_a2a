@@ -69,11 +69,23 @@ iteration-by-iteration build):
   protocol (`mcp_mode=stdio`); inproc direct-call stays the $0 test default.
 - **Durable agent state** — Billing is a checkpointed LangGraph whose verification
   pause is a real `interrupt()`, with the A2A `context_id` as the checkpointer
-  `thread_id`; Redis-backed A2A task store survives restart.
+  `thread_id`. With `TASK_STORE_BACKEND=redis`, *everything* mid-negotiation
+  survives a restart: the A2A task store, Front Desk's waiting_on/prior_results
+  memory, and Billing's interrupt checkpoints (a plain-Redis `RedisPickleSaver`).
+- **Live task board** — Front Desk exposes `POST /chat/stream` (SSE): each
+  delegation's lifecycle events stream to the UI the moment they cross the wire
+  (in docker mode these are the peer's real A2A stream events), then the merged
+  reply arrives as the final event.
 - **Resilience** — jittered retries, a per-peer circuit breaker, timeouts, and
   graceful degradation (a down peer never hangs the reply).
-- **Cost & auth** — per-session budget breaker with a pre-call estimate;
-  per-department JWT on the A2A RPC path.
+- **Cost & auth** — per-session budget breaker with a pre-call estimate; with
+  `CACHE_BACKEND=redis` (compose default) the L1 cache, the per-agent cost
+  counters behind `make costs`, and the budget session all live in Redis, so
+  spend aggregates *across* services per conversation. Per-department JWT on the
+  A2A RPC path, and the Agent Card declares the bearer-JWT scheme when auth is on.
+- **Discovery with a TTL** — Agent Cards are re-fetched every
+  `DISCOVERY_TTL_SECONDS`, so a peer that was down at startup (or a new
+  department in `EXTRA_PEERS`) becomes routable without restarting Front Desk.
 - **Observability** — GenAI/MCP spans, cross-thread trace linking, cost-per-resolution,
   Langfuse via OTLP.
 - **Evaluated as a system** — 15 scenarios with an LLM judge, gated in CI; plus
@@ -94,6 +106,10 @@ docker compose up --build
 
 In Docker each agent is its **own container** reached over HTTP A2A
 (`A2A_MODE=http`), and the MCP servers run as real stdio processes.
+
+To run the same mesh on **AWS (ECS Fargate + Cloud Map + Bedrock task roles)**
+on demand, follow [deploy/RUNBOOK.md](deploy/RUNBOOK.md) — step-by-step
+commands, cost box, and teardown. Concepts in [deploy/README.md](deploy/README.md).
 
 ## Design doctrine
 

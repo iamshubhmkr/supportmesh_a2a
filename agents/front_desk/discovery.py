@@ -10,6 +10,8 @@ http mode:   fetch /.well-known/agent-card.json from each configured peer URL.
 """
 from __future__ import annotations
 
+import time
+
 from shared.config import get_settings
 
 
@@ -45,14 +47,22 @@ def _index_http() -> dict[str, dict]:
 
 
 _INDEX: dict[str, dict] | None = None
+_INDEX_AT: float = 0.0
 
 
 def peer_index(refresh: bool = False) -> dict[str, dict]:
-    """{name: {"url", "tags": set, "skills": [...]}} discovered from live cards."""
-    global _INDEX
-    if _INDEX is None or refresh:
-        s = get_settings()
+    """{name: {"url", "tags": set, "skills": [...]}} discovered from live cards.
+
+    Cards are re-fetched after DISCOVERY_TTL_SECONDS (default 30s) so a peer that
+    was down at startup — or a department added to EXTRA_PEERS later — becomes
+    routable without restarting Front Desk. 0 = cache forever."""
+    global _INDEX, _INDEX_AT
+    s = get_settings()
+    ttl = s.discovery_ttl_seconds
+    stale = ttl > 0 and (time.monotonic() - _INDEX_AT) > ttl
+    if _INDEX is None or refresh or stale:
         _INDEX = _index_http() if s.a2a_mode == "http" else _index_inproc()
+        _INDEX_AT = time.monotonic()
     return _INDEX
 
 

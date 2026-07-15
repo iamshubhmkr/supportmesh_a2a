@@ -60,7 +60,7 @@ def build_card(name: str, description: str, url: str, skills: list[dict],
     # WHY: in a2a-sdk 1.1.0 (protobuf) AgentCard has NO top-level `url`; the
     # endpoint lives in supported_interfaces. Without this the client raises
     # "no compatible transports found." JSONRPC is the transport make_app mounts.
-    return AgentCard(
+    card = AgentCard(
         name=name,
         description=description,
         version=version,
@@ -76,6 +76,20 @@ def build_card(name: str, description: str, url: str, skills: list[dict],
             for s in skills
         ],
     )
+    # WHY: when auth is on, the card must SAY so — discovery is the contract, and
+    # a peer reading this card learns it needs a bearer JWT before calling us
+    # (rather than finding out from a 401).
+    from shared.config import get_settings
+    if get_settings().auth_secret:
+        from a2a.types import HTTPAuthSecurityScheme, SecurityRequirement, StringList
+        card.security_schemes["department_jwt"].http_auth_security_scheme.CopyFrom(
+            HTTPAuthSecurityScheme(
+                scheme="bearer", bearer_format="JWT",
+                description="HS256 JWT signed with the shared department secret; "
+                            "`sub` = the calling department."))
+        card.security_requirements.append(
+            SecurityRequirement(schemes={"department_jwt": StringList()}))
+    return card
 
 
 # ---- Generic executor: wraps a Handler, emits A2A lifecycle events ----------
@@ -148,15 +162,12 @@ def _make_task_store():
 
     s = get_settings()
     if s.task_store_backend == "redis":
-        try:
-            import redis
+        from shared.redis_util import redis_or_none
+        client = redis_or_none(s.redis_url, feature="task_store")
+        if client is not None:
             from shared.task_store import RedisTaskStore
-            client = redis.from_url(s.redis_url, socket_connect_timeout=1)
-            client.ping()
             logger.info("task_store", backend="redis")
             return RedisTaskStore(client)
-        except Exception as exc:  # noqa: BLE001 - degrade to memory if Redis is down
-            logger.warning("task_store_fallback", error=str(exc))
     return InMemoryTaskStore()
 
 
@@ -214,7 +225,7 @@ def make_app(card, handler: Handler):
 
 # ---- A2A client call (a2a_mode=http) ----------------------------------------
 async def call_peer_http(base_url: str, text: str, context_id: str,
-                         on_event=None) -> DelegationResult:
+                         on_event=None, caller: str = "front_desk") -> DelegationResult:
     """Send one message to a peer agent over real A2A and collapse the stream
     into a DelegationResult.
 
@@ -232,12 +243,13 @@ async def call_peer_http(base_url: str, text: str, context_id: str,
     async def _inject_trace(request) -> None:
         # client half of trace propagation: stamp the current trace onto the request
         inject_headers(request.headers)
-        # attach a signed JWT when auth is enabled (front_desk is the only caller)
+        # attach a signed JWT when auth is enabled; `sub` names the calling
+        # department so the callee's logs show who asked.
         from shared.config import get_settings
         secret = get_settings().auth_secret
         if secret:
             from shared.auth import make_token
-            request.headers["authorization"] = f"Bearer {make_token('front_desk', secret)}"
+            request.headers["authorization"] = f"Bearer {make_token(caller, secret)}"
 
     # Use our own httpx client so we can inject W3C trace headers on every A2A call.
     httpx_client = httpx.AsyncClient(event_hooks={"request": [_inject_trace]})
@@ -260,8 +272,11 @@ async def call_peer_http(base_url: str, text: str, context_id: str,
         TaskState.TASK_STATE_INPUT_REQUIRED: "input_required",
         TaskState.TASK_STATE_REJECTED: "rejected",
         TaskState.TASK_STATE_FAILED: "failed",
+        TaskState.TASK_STATE_CANCELED: "canceled",
+        TaskState.TASK_STATE_AUTH_REQUIRED: "auth_required",
     }
-    terminal = {"completed", "input_required", "rejected", "failed"}
+    terminal = {"completed", "input_required", "rejected", "failed",
+                "canceled", "auth_required"}
 
     state, last_text, artifact, events = "failed", "", None, []
 

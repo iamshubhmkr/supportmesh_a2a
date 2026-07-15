@@ -1,0 +1,82 @@
+{
+  "family": "supportmesh-order",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::<ACCOUNT>:role/supportmesh-execution",
+  "taskRoleArn": "arn:aws:iam::<ACCOUNT>:role/supportmesh-task",
+  "containerDefinitions": [
+    {
+      "name": "order",
+      "image": "<ACCOUNT>.dkr.ecr.<REGION>.amazonaws.com/supportmesh-order:latest",
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 8003,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        {
+          "name": "A2A_MODE",
+          "value": "http"
+        },
+        {
+          "name": "MCP_MODE",
+          "value": "stdio"
+        },
+        {
+          "name": "LLM_PROVIDER",
+          "value": "bedrock"
+        },
+        {
+          "name": "AWS_REGION",
+          "value": "<REGION>"
+        },
+        {
+          "name": "MAX_SESSION_USD",
+          "value": "1.00"
+        },
+        {
+          "name": "REDIS_URL",
+          "value": "redis://redis.supportmesh.local:6379/0"
+        },
+        {
+          "name": "TASK_STORE_BACKEND",
+          "value": "redis"
+        },
+        {
+          "name": "CACHE_BACKEND",
+          "value": "redis"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "AUTH_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT>:secret:supportmesh/auth_secret"
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8003/health')\""
+        ],
+        "interval": 15,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 20
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/supportmesh/order",
+          "awslogs-region": "<REGION>",
+          "awslogs-stream-prefix": "ecs"
+        }
+      }
+    }
+  ]
+}

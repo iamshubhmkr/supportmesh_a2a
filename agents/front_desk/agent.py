@@ -22,14 +22,88 @@ from shared.a2a_common import get_peer, call_peer_http
 from shared.resilience import CircuitBreaker
 from agents.front_desk.discovery import peer_index, capability_catalog
 
+class _ConversationMemory:
+    """Front Desk's per-context memory: which peer is waiting_on input and the
+    prior_results carried across that pause.
+
+    Redis-backed when TASK_STORE_BACKEND=redis (the same knob as the A2A task
+    store — one switch for "state survives a restart"), so restarting Front Desk
+    mid-negotiation doesn't orphan the customer's pause; a plain dict otherwise
+    so tests and local dev stay infra-free."""
+
+    def __init__(self) -> None:
+        self._local: dict[str, dict] = {}
+        self._redis = None
+        self._tried = False
+
+    def _client(self):
+        if not self._tried:
+            self._tried = True
+            s = get_settings()
+            if s.task_store_backend == "redis":
+                from shared.redis_util import redis_or_none
+                self._redis = redis_or_none(s.redis_url, feature="front_desk_memory")
+        return self._redis
+
+    def get(self, context_id: str) -> dict:
+        r = self._client()
+        if r is not None:
+            raw = r.get(f"fd:mem:{context_id}")
+            return json.loads(raw) if raw else {}
+        return dict(self._local.get(context_id, {}))
+
+    def set(self, context_id: str, mem: dict) -> None:
+        r = self._client()
+        if r is not None:
+            r.set(f"fd:mem:{context_id}", json.dumps(mem),
+                  ex=get_settings().conversation_ttl_seconds)
+        else:
+            self._local[context_id] = mem
+
+    def clear(self, context_id: str | None = None) -> None:
+        r = self._client()
+        if context_id is None:
+            self._local.clear()
+            if r is not None:
+                for key in r.scan_iter("fd:mem:*"):
+                    r.delete(key)
+        else:
+            self._local.pop(context_id, None)
+            if r is not None:
+                r.delete(f"fd:mem:{context_id}")
+
+
 # Front Desk's own conversation memory (per customer context).
-_MEM: dict[str, dict] = {}
+_MEM = _ConversationMemory()
 
 # Stops Front Desk from hammering a peer that's down (opens after N failures).
 _BREAKER = CircuitBreaker(
     fail_threshold=get_settings().circuit_fail_threshold,
     reset_seconds=get_settings().circuit_reset_seconds,
 )
+
+# Live task-board feed: per-context sinks that receive delegation lifecycle events
+# as they happen (the SSE endpoint registers a queue here). In http mode these are
+# the REAL A2A stream events from the peer; inproc emits delegated -> terminal.
+_EVENT_SINKS: dict[str, object] = {}
+
+
+def subscribe_events(context_id: str, sink) -> None:
+    _EVENT_SINKS[context_id] = sink
+
+
+def unsubscribe_events(context_id: str) -> None:
+    _EVENT_SINKS.pop(context_id, None)
+
+
+def _emit_event(context_id: str, event: dict) -> None:
+    sink = _EVENT_SINKS.get(context_id)
+    if sink is None:
+        return
+    try:
+        sink(event)  # sinks must be non-blocking (e.g. asyncio.Queue.put_nowait)
+    except Exception:  # noqa: BLE001 - a broken listener must never fail a turn
+        pass
 
 
 class FState(TypedDict, total=False):
@@ -48,8 +122,10 @@ async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
     # circuit breaker: if this peer has been failing, skip it and degrade now rather
     # than wait out another timeout on a service that's clearly down.
     if _BREAKER.is_open(dept):
+        _emit_event(context_id, {"agent": dept, "state": "failed"})
         return DelegationResult(agent=dept, state="failed",
             text=f"The {dept} service is temporarily unavailable, so I'm proceeding without it.")
+    _emit_event(context_id, {"agent": dept, "state": "delegated"})
     try:
         if s.a2a_mode == "http":
             # endpoint comes from config-driven discovery, not a hardcoded map, so a
@@ -58,7 +134,10 @@ async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
             if not url:
                 raise RuntimeError(f"no endpoint configured for {dept}")
             res = await asyncio.wait_for(
-                call_peer_http(url, text, context_id), timeout=s.delegate_timeout_seconds)
+                call_peer_http(url, text, context_id,
+                               # forward the peer's REAL lifecycle stream to the board
+                               on_event=lambda ev: _emit_event(context_id, {"agent": dept, **ev})),
+                timeout=s.delegate_timeout_seconds)
             # call_peer_http labels the result with the peer URL; normalize to the
             # department name so collate()/resume can key on it.
             res.agent = dept
@@ -68,12 +147,15 @@ async def _delegate(dept: str, text: str, context_id: str) -> DelegationResult:
                 raise RuntimeError(f"{dept} is not registered")
             res = await asyncio.wait_for(
                 handler(text, context_id), timeout=s.delegate_timeout_seconds)
+            # inproc peers don't stream; report the terminal state ourselves
+            _emit_event(context_id, {"agent": dept, "state": res.state})
         # the peer answered (even a clean failed/rejected means it's up) -> close circuit
         _BREAKER.record_success(dept)
         return res
     except Exception as e:
         # transport error / timeout / peer down -> count against the breaker + degrade
         _BREAKER.record_failure(dept)
+        _emit_event(context_id, {"agent": dept, "state": "failed"})
         return DelegationResult(agent=dept, state="failed",
             text=f"The {dept} service didn't respond ({type(e).__name__}); I'll proceed without it.")
 
@@ -190,7 +272,7 @@ async def handle_customer(text: str, context_id: str) -> dict:
 
 
 async def _handle_customer(text: str, context_id: str) -> dict:
-    mem = _MEM.setdefault(context_id, {})
+    mem = _MEM.get(context_id)
 
     # Resume: a peer was waiting for input — route this turn straight back to it,
     # then merge its result with whatever the other peers resolved last turn.
@@ -198,22 +280,24 @@ async def _handle_customer(text: str, context_id: str) -> dict:
         dept = mem["waiting_on"]
         result = await _delegate(dept, text, context_id)
         if result.state == "input_required":
-            mem["waiting_on"] = dept   # still waiting (e.g. the digits didn't match)
+            # still waiting (e.g. the digits didn't match) — keep the pause as-is
             return {"reply": result.text, "waiting_on": dept,
                     "results": [result.model_dump()]}
         prior = [DelegationResult(**d) for d in mem.get("prior_results", [])]
         merged = prior + [result]
-        mem["waiting_on"] = None
-        mem["prior_results"] = []
+        _MEM.set(context_id, {"waiting_on": None, "prior_results": []})
+        # WHY: this path runs directly on the event loop (not inside a graph node
+        # the way collate() does), so the blocking Sonnet call goes off-loop.
+        reply = await asyncio.to_thread(_synthesize, merged, context_id)
         return {
-            "reply": _synthesize(merged, context_id),
+            "reply": reply,
             "results": [r.model_dump() for r in merged],
             "waiting_on": None,
         }
 
     out = await _GRAPH.ainvoke({"text": text, "context_id": context_id})
-    mem["waiting_on"] = out.get("waiting_on")
-    mem["prior_results"] = out.get("prior_results", [])
+    _MEM.set(context_id, {"waiting_on": out.get("waiting_on"),
+                          "prior_results": out.get("prior_results", [])})
     return {
         "reply": out["reply"],
         "departments": out.get("departments", []),

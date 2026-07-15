@@ -42,6 +42,7 @@ services:
       A2A_MODE: http
       REDIS_URL: redis://redis:6379/0
       TASK_STORE_BACKEND: redis
+      CACHE_BACKEND: redis
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on: { redis: { condition: service_healthy } }
     ports: ["8004:8004"]
@@ -60,6 +61,7 @@ services:
       A2A_MODE: http
       REDIS_URL: redis://redis:6379/0
       TASK_STORE_BACKEND: redis
+      CACHE_BACKEND: redis
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on: { redis: { condition: service_healthy } }
     ports: ["8002:8002"]
@@ -78,6 +80,7 @@ services:
       A2A_MODE: http
       REDIS_URL: redis://redis:6379/0
       TASK_STORE_BACKEND: redis
+      CACHE_BACKEND: redis
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on: { redis: { condition: service_healthy } }
     ports: ["8003:8003"]
@@ -96,6 +99,7 @@ services:
       A2A_MODE: http
       REDIS_URL: redis://redis:6379/0
       TASK_STORE_BACKEND: redis
+      CACHE_BACKEND: redis
       BILLING_URL: http://billing:8002
       ORDER_URL: http://order:8003
       KNOWLEDGE_URL: http://knowledge:8004

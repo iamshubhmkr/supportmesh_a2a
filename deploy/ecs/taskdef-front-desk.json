@@ -1,7 +1,9 @@
 {
   "family": "supportmesh-front-desk",
   "networkMode": "awsvpc",
-  "requiresCompatibilities": ["FARGATE"],
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
   "cpu": "256",
   "memory": "512",
   "executionRoleArn": "arn:aws:iam::<ACCOUNT>:role/supportmesh-execution",
@@ -11,23 +13,61 @@
       "name": "front_desk",
       "image": "<ACCOUNT>.dkr.ecr.<REGION>.amazonaws.com/supportmesh-front_desk:latest",
       "essential": true,
-      "portMappings": [{ "containerPort": 8001, "protocol": "tcp" }],
+      "portMappings": [
+        {
+          "containerPort": 8001,
+          "protocol": "tcp"
+        }
+      ],
       "environment": [
-        { "name": "A2A_MODE", "value": "http" },
-        { "name": "LLM_PROVIDER", "value": "bedrock" },
-        { "name": "AWS_REGION", "value": "<REGION>" },
-        { "name": "BILLING_URL", "value": "http://billing.supportmesh.local:8002" },
-        { "name": "ORDER_URL", "value": "http://order.supportmesh.local:8003" },
-        { "name": "KNOWLEDGE_URL", "value": "http://knowledge.supportmesh.local:8004" },
-        { "name": "REDIS_URL", "value": "redis://supportmesh-redis.<REGION>.cache.amazonaws.com:6379/0" },
-        { "name": "TASK_STORE_BACKEND", "value": "redis" },
-        { "name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": "http://jaeger.supportmesh.local:4318/v1/traces" }
+        {
+          "name": "A2A_MODE",
+          "value": "http"
+        },
+        {
+          "name": "LLM_PROVIDER",
+          "value": "bedrock"
+        },
+        {
+          "name": "AWS_REGION",
+          "value": "<REGION>"
+        },
+        {
+          "name": "BILLING_URL",
+          "value": "http://billing.supportmesh.local:8002"
+        },
+        {
+          "name": "ORDER_URL",
+          "value": "http://order.supportmesh.local:8003"
+        },
+        {
+          "name": "KNOWLEDGE_URL",
+          "value": "http://knowledge.supportmesh.local:8004"
+        },
+        {
+          "name": "REDIS_URL",
+          "value": "redis://redis.supportmesh.local:6379/0"
+        },
+        {
+          "name": "TASK_STORE_BACKEND",
+          "value": "redis"
+        },
+        {
+          "name": "CACHE_BACKEND",
+          "value": "redis"
+        }
       ],
       "secrets": [
-        { "name": "AUTH_SECRET", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT>:secret:supportmesh/auth_secret" }
+        {
+          "name": "AUTH_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT>:secret:supportmesh/auth_secret"
+        }
       ],
       "healthCheck": {
-        "command": ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health')\""],
+        "command": [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health')\""
+        ],
         "interval": 15,
         "timeout": 5,
         "retries": 3,

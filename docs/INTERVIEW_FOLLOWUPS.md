@@ -54,14 +54,18 @@ the retrieval math.
 
 ### A5. "Where would this architecture hurt at scale?"
 
-Three places, honestly: (1) **Front Desk's conversation memory** (`_MEM`) is an
-in-process dict — fine for one replica, wrong for N; it needs the same Redis
-treatment the task store got. (2) Billing's checkpointer is `MemorySaver` —
-resumes across turns but not across restarts; `langgraph-checkpoint-redis` is
-the named next step. (3) **Per-call MCP subprocess spawn** — obviously correct
-but ~100ms of overhead per tool call; a persistent session is the production
-optimization. I'd also add a discovery registry instead of static peer URLs.
-None of these change the architecture; they swap implementations behind
+Honestly: (1) **Per-call MCP subprocess spawn** — obviously correct but
+~100ms of overhead per tool call; a persistent session is the production
+optimization. (2) **Billing's Redis checkpointer persists whole-state** — my
+`RedisPickleSaver` mirrors the in-memory saver to one key per write, which is
+O(all threads) per checkpoint; correct at demo scale, but a real deployment
+wants a per-thread schema (or Redis Stack + `langgraph-checkpoint-redis`).
+(3) **A single shared JWT secret** — per-department key pairs with audience
+claims is the real thing. (4) Discovery is config-driven URLs + a TTL re-fetch;
+at scale you'd want a registry. Note what's *not* on this list anymore: Front
+Desk's conversation memory and Billing's pause state both moved to Redis, so
+every service is restart-safe and the state story survives N replicas. None of
+the remaining items change the architecture; they swap implementations behind
 existing seams.
 
 ---
@@ -83,6 +87,12 @@ the customer's answer, and the node continues to the refund. One subtlety:
 LangGraph **re-executes the whole node** on resume, so everything before the
 interrupt must be idempotent — reads are, and the refund is guarded by an
 idempotency key.
+
+And the pause is restart-safe on *both* sides: Billing's checkpoints persist
+to Redis (a custom saver over stock Redis), and Front Desk's
+`waiting_on`/`prior_results` memory lives in Redis too — kill either container
+between the two turns and the resume still works. There's a fakeredis test
+that rebuilds each from Redis mid-negotiation to prove it.
 
 ### B2. "Why does the refund need an idempotency key if the graph handles resume?"
 
@@ -145,7 +155,21 @@ a 100-token summary cached under a 1000-token request (or a temperature-0
 answer served for a temperature-1 request) is a silent correctness bug. It was
 a real fix, not a hypothetical.
 
-### C5. "How do you keep CI at zero spend if there's an LLM judge in the evals?"
+### C5. "Did your cost controls actually work, or are they aspirational?"
+
+They're wired AND I can tell you about the day I learned the difference. On a
+full audit I found the L1 cache and the Redis cost counters were **dead code in
+the running mesh**: every agent constructed `LLMClient()` bare, so nothing ever
+passed a Redis client — spend accumulated in each process's memory, `make costs`
+read an empty Redis after a live demo, and the "per-session" budget breaker
+could only see one process's slice of a conversation. The fix was one
+chokepoint change (`CACHE_BACKEND=redis` wires a shared try-once-degrade client
+into `LLMClient`/`EmbeddingsClient`), plus a fakeredis test that a bare client
+caches to Redis and that a cache hit doesn't re-record spend. The lesson I'd
+offer an interviewer: **a guardrail you've never seen fire is a hypothesis, not
+a control** — every guardrail needs a test that proves it engages.
+
+### C6. "How do you keep CI at zero spend if there's an LLM judge in the evals?"
 
 The judge goes through the same `LLMClient` chokepoint, so under
 `LLM_PROVIDER=mock` it hits `_mock_complete`, which has a deterministic grading
@@ -174,11 +198,14 @@ timeouts.
 When `AUTH_SECRET` is set, middleware on every agent requires a valid HS256 JWT
 on the A2A RPC endpoint; the client attaches one (subject = calling
 department, 5-minute TTL) via the same httpx hook that injects trace headers.
-Health and the Agent Card stay open — discovery must work pre-auth. A managed
-IdP with per-department key pairs (RS256) and audience claims is the production
-path, but it's explicitly out of scope by the project's cost doctrine — the
-interesting part is *where* auth sits in the protocol (RPC guarded, discovery
-open), and that's identical either way.
+Health and the Agent Card stay open — discovery must work pre-auth — and the
+card itself **declares** the requirement (a bearer-JWT security scheme in
+`security_schemes`), so a peer learns "you need a token" from discovery, not
+from a 401. A managed IdP with per-department key pairs (RS256) and audience
+claims is the production path, but it's explicitly out of scope by the
+project's cost doctrine — the interesting part is *where* auth sits in the
+protocol (RPC guarded, discovery open, requirement card-declared), and that's
+identical either way.
 
 ### D3. "What about prompt injection? Customer text flows into your prompts."
 
@@ -309,8 +336,9 @@ tool-calling agent (`create_react_agent` + langchain-mcp-adapters) and
 structured classification via Converse `toolConfig` instead of parse-the-JSON;
 (2) hybrid retrieval + RRF with Recall@k/MRR in the harness; (3) input
 guardrails + PII redaction at Front Desk; (4) prompt registry wired to the CI
-gate; (5) Redis checkpointer for Billing and Redis-backed Front Desk memory so
-every service is restart-safe and horizontally scalable.
+gate; (5) a persistent MCP session (kill the per-call subprocess spawn) and the
+untouched protocol surface — task cancellation over the wire, MCP resources for
+the policy corpus, and `tasks/get` re-attach after a client drop.
 
 ### G5. "Is this over-engineered for a support bot?"
 
