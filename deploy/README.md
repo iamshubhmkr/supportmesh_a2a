@@ -1,10 +1,13 @@
 # Deploying SupportMesh to AWS (ECS Fargate)
 
 > These are **artifacts + a guide**, not a standing deployment. Running them costs
-> money (Fargate tasks, NAT, ElastiCache), so this repo's default is local
-> `docker compose`. Use this when you want to see the mesh in the cloud — and to
-> show you understand how it would run there. **No Kubernetes** (scope rule); ECS
-> Fargate keeps it serverless and small.
+> money (Fargate tasks), so this repo's default is local `docker compose`. Use
+> this when you want to see the mesh in the cloud — and to show you understand
+> how it would run there. **No Kubernetes** (scope rule); ECS Fargate keeps it
+> serverless and small.
+>
+> **This file is the concepts. The exact copy-paste commands, in order, live in
+> [`RUNBOOK.md`](RUNBOOK.md) — follow that for an actual deployment.**
 
 ## The mental model (clear this up first)
 
@@ -48,34 +51,35 @@ Everything else from the local stack maps to a managed/free-tier AWS piece:
 
 ## Files
 
+- `RUNBOOK.md` — **the step-by-step deployment commands** (phases 0–9, incl.
+  cost box, verification demo script, troubleshooting, and teardown).
 - `iam/bedrock-invoke-policy.json` — least-privilege policy for the **task role**:
-  only `Converse`/`InvokeModel` on the two Claude models (+ their cross-region
-  inference profiles). Note the cross-region profiles (`us.anthropic.*`) require
-  permission on BOTH the inference-profile ARN and the underlying foundation-model
-  ARNs in the regions the profile routes to.
+  `Converse`/`InvokeModel` on the two Claude models (+ their cross-region
+  inference profiles) and `InvokeModel` on Titan embeddings (Knowledge needs it).
+  Note the cross-region profiles (`us.anthropic.*`) require permission on BOTH
+  the inference-profile ARN and the underlying foundation-model ARNs.
 - `iam/ecs-task-trust-policy.json` — trust policy so ECS tasks can assume the roles.
-- `ecs/taskdef-front-desk.json` — Fargate task def for the **client** agent (peer
-  URLs via Cloud Map; needs Bedrock for classify/synthesize).
-- `ecs/taskdef-billing.json` — Fargate task def for a **specialist** (Bedrock task
-  role + `AUTH_SECRET` from Secrets Manager + the seed entrypoint). `order` and
-  `knowledge` follow the same shape (knowledge needs no DB and adds the RAG deps).
+- `ecs/taskdef-front-desk.json` — the **client** agent (peer URLs via Cloud Map;
+  needs Bedrock for classify/synthesize).
+- `ecs/taskdef-billing.json`, `ecs/taskdef-order.json` — the **specialists**
+  (Bedrock task role + `AUTH_SECRET` from Secrets Manager + the seed entrypoint
+  + MCP over stdio inside the container).
+- `ecs/taskdef-knowledge.json` — the framework-free RAG agent (no MCP; Titan
+  embeddings via the task role).
+- `ecs/taskdef-redis.json` — stock `redis:7-alpine` from public ECR as a cheap
+  Fargate service (the demo alternative to ElastiCache); all durable mesh state
+  lands here via `TASK_STORE_BACKEND=redis` + `CACHE_BACKEND=redis`.
+- `ecs/taskdef-ui.json` — Streamlit UI (no task role, no secrets; talks to
+  Front Desk via Cloud Map DNS).
 
-## Steps (sketch — fill in `<ACCOUNT>`, `<REGION>`, subnet/SG ids)
+## Steps
 
-```bash
-# 1. roles
-aws iam create-role --role-name supportmesh-task \
-  --assume-role-policy-document file://deploy/iam/ecs-task-trust-policy.json
-aws iam put-role-policy --role-name supportmesh-task \
-  --policy-name bedrock-invoke --policy-document file://deploy/iam/bedrock-invoke-policy.json
-
-# 2. push images to ECR (one repo per agent), then register task defs
-aws ecs register-task-definition --cli-input-json file://deploy/ecs/taskdef-billing.json
-aws ecs register-task-definition --cli-input-json file://deploy/ecs/taskdef-front-desk.json
-
-# 3. Cloud Map namespace + an ECS service per agent (with serviceRegistries) so
-#    billing.supportmesh.local resolves. Front Desk's *_URL env points at those.
-```
+All commands, in order, with verification and teardown: **[`RUNBOOK.md`](RUNBOOK.md)**.
+The short version: prove Bedrock locally (`make smoke` + compose) → IAM roles →
+build/push 5 images to ECR → default-VPC security group (no NAT) → auth secret →
+Cloud Map namespace `supportmesh.local` → register the 6 task defs → cluster +
+services (redis → specialists → front-desk → ui) → run the flagship from the
+UI's public IP → **tear down the same day**.
 
 ## Cost & security notes
 

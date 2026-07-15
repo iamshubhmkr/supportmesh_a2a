@@ -107,6 +107,10 @@ docker compose up --build
 In Docker each agent is its **own container** reached over HTTP A2A
 (`A2A_MODE=http`), and the MCP servers run as real stdio processes.
 
+To run the same mesh on **AWS (ECS Fargate + Cloud Map + Bedrock task roles)**
+on demand, follow [deploy/RUNBOOK.md](deploy/RUNBOOK.md) — step-by-step
+commands, cost box, and teardown. Concepts in [deploy/README.md](deploy/README.md).
+
 ## Design doctrine
 
 - **Bedrock is the only paid component** — the LLM **and** embeddings (Titan) both
