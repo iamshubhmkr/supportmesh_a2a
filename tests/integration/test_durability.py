@@ -23,30 +23,30 @@ async def test_billing_interrupt_survives_restart():
     fake = fakeredis.FakeStrictRedis()
 
     def graph_on(redis_client):
-        from langgraph.graph import StateGraph, START, END
-        g = StateGraph(billing.BState)
-        g.add_node("parse_order", billing.parse_order)
-        g.add_node("investigate", billing.investigate)
-        g.add_edge(START, "parse_order")
-        g.add_edge("parse_order", "investigate")
-        g.add_edge("investigate", END)
-        return g.compile(checkpointer=RedisPickleSaver(redis_client, "test:ckpt"))
+        from shared.tool_agent import build_tool_agent
+        return build_tool_agent(billing._SPEC,
+                                checkpointer=RedisPickleSaver(redis_client, "test:ckpt"))
 
+    from shared.tool_agent import run_turn
     ctx = "durability-billing"
     cfg = {"configurable": {"thread_id": ctx}}
 
-    # turn 1: duplicate found -> graph pauses at interrupt(), checkpoint hits Redis
-    out = graph_on(fake).invoke(
-        {"text": "charged twice for order #4521", "context_id": ctx}, cfg)
-    assert out.get("__interrupt__"), "expected the verification pause"
+    # turn 1: the model calls find_charges, decides to refund, and the guard pauses
+    # the graph at interrupt() -> the checkpoint (incl. the tool trajectory) hits Redis
+    t1 = run_turn(graph_on(fake), billing._SPEC, "charged twice for order #4521", ctx)
+    assert t1.state == "input_required"
+
+    # one key PER THREAD, with a TTL (an idle conversation expires; no ever-growing blob)
+    keys = [k.decode() for k in fake.keys("test:ckpt:thread:*")]
+    assert keys == [f"test:ckpt:thread:{ctx}"]
+    assert 0 < fake.ttl(keys[0]) <= 86400
 
     # RESTART: a brand-new graph + saver, same Redis -> resume from the checkpoint
-    from langgraph.types import Command
     revived = graph_on(fake)
-    assert revived.get_state(cfg).next, "pause must be restored from Redis"
-    out2 = revived.invoke(Command(resume="it's 4242"), cfg)
-    assert out2["result"].state == "completed"
-    assert out2["result"].artifact and "refund" in out2["result"].artifact
+    assert revived.get_state(cfg).interrupts, "pause must be restored from Redis"
+    t2 = run_turn(revived, billing._SPEC, "it's 4242", ctx)
+    assert t2.state == "completed"
+    assert t2.artifact and "refund" in t2.artifact
 
 
 @pytest.mark.asyncio

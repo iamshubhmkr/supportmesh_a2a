@@ -1,5 +1,4 @@
 from shared.a2a_common import build_card
-from shared.config import get_settings
 
 
 def card():

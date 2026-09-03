@@ -19,7 +19,21 @@ def test_mcp_stdio_handshake_lists_tools():
     """The discovery handshake: the client connects and the server advertises its
     tool schema over the protocol."""
     tools = mcp_client.list_tools(BILLING_MCP)
-    assert set(tools) == {"find_charges", "issue_refund"}
+    by_name = {t["name"]: t for t in tools}
+    assert set(by_name) == {"find_charges", "issue_refund"}
+    # the JSON schema the model will reason over, and the behavioural annotations
+    # the agent's retry policy reads — both arrive over the protocol
+    assert "order_id" in by_name["find_charges"]["input_schema"]["properties"]
+    assert by_name["find_charges"]["annotations"]["readOnlyHint"] is True
+    assert by_name["issue_refund"]["annotations"]["destructiveHint"] is True
+
+
+def test_mcp_session_is_persistent():
+    """One handshake per process: two calls reuse the same live session."""
+    s1 = mcp_client.session_for(BILLING_MCP)
+    mcp_client.call_tool(BILLING_MCP, "find_charges", {"order_id": "4521"})
+    mcp_client.call_tool(BILLING_MCP, "find_charges", {"order_id": "4490"})
+    assert mcp_client.session_for(BILLING_MCP) is s1 and s1._session is not None
 
 
 def test_mcp_stdio_call_tool_returns_data():

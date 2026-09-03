@@ -44,18 +44,20 @@ def _wait_health(port: int, timeout: float = 20.0) -> bool:
 def auth_knowledge(seeded_db):
     from shared.config import get_settings
 
-    keys = ("A2A_MODE", "LLM_PROVIDER", "AUTH_SECRET", "KNOWLEDGE_URL")
+    keys = ("A2A_MODE", "LLM_PROVIDER", "AUTH_SECRET", "KNOWLEDGE_URL", "ALLOWED_CALLERS")
     saved = {k: os.environ.get(k) for k in keys}
     port = _free_port()
     os.environ.update(A2A_MODE="http", LLM_PROVIDER="mock", AUTH_SECRET=SECRET,
-                      KNOWLEDGE_URL=f"http://127.0.0.1:{port}")
+                      KNOWLEDGE_URL=f"http://127.0.0.1:{port}",
+                      ALLOWED_CALLERS="front_desk:*")   # authorization policy
     get_settings.cache_clear()
 
     from shared.a2a_common import make_app
     from agents.knowledge.card import card
     from agents.knowledge.agent import handle
 
-    threading.Thread(target=_serve, args=(make_app(card(), handle), port), daemon=True).start()
+    threading.Thread(target=_serve, args=(make_app(card(), handle, department="knowledge"), port),
+                     daemon=True).start()
     assert _wait_health(port)
     yield port
 
@@ -85,6 +87,30 @@ async def test_authenticated_call_succeeds(auth_knowledge):
     from shared.a2a_common import call_peer_http
     from shared.config import get_settings
 
-    # call_peer_http attaches a JWT because AUTH_SECRET is set
-    res = await call_peer_http(get_settings().knowledge_url, "what is your return policy?", "auth-ctx")
+    # call_peer_http attaches a JWT (sub=front_desk, aud=knowledge) because AUTH_SECRET is set
+    res = await call_peer_http(get_settings().knowledge_url, "what is your return policy?", "auth-ctx",
+                               audience="knowledge")
     assert res.state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_token_for_another_audience_is_rejected(auth_knowledge):
+    """A token minted for Billing must not work at Knowledge (replay across peers)."""
+    from shared.auth import make_token
+    port = auth_knowledge
+    tok = make_token("front_desk", SECRET, audience="billing")
+    r = httpx.post(f"http://127.0.0.1:{port}/", headers={"authorization": f"Bearer {tok}"},
+                   json={"jsonrpc": "2.0", "method": "message/send", "id": 1}, timeout=5)
+    assert r.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_authenticated_but_unauthorized_caller_gets_403(auth_knowledge):
+    """Authentication != authorization: a valid token from a department that the
+    policy doesn't list is a known caller that is not allowed -> 403, not 401."""
+    from shared.auth import make_token
+    port = auth_knowledge
+    tok = make_token("marketing", SECRET, audience="knowledge")
+    r = httpx.post(f"http://127.0.0.1:{port}/", headers={"authorization": f"Bearer {tok}"},
+                   json={"jsonrpc": "2.0", "method": "message/send", "id": 1}, timeout=5)
+    assert r.status_code == 403

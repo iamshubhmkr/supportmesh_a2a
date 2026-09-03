@@ -36,6 +36,9 @@ def main() -> int:
     except BudgetExceeded as e:
         print(f"[smoke] budget breaker tripped before the call: {e}")
         return 2
+    except ModuleNotFoundError as e:
+        print(f"[smoke] FAILED: {e}. Install the runtime deps first: pip install -r requirements-dev.txt")
+        return 1
     except Exception as e:  # noqa: BLE001 - smoke test reports any failure cleanly
         print(f"[smoke] FAILED: {type(e).__name__}: {e}")
         print("[smoke] check: aws sts get-caller-identity, the region, and Bedrock model access.")

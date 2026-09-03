@@ -4,4 +4,4 @@ from agents.order.card import card
 from agents.order.agent import handle
 
 init_tracing("order-agent")
-app = make_app(card(), handle)
+app = make_app(card(), handle, department="order")

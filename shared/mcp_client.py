@@ -1,15 +1,19 @@
-"""MCP client adapter (mcp_mode=stdio).
+"""MCP client adapter — the agent side of the vertical axis.
 
-Spawns a department's FastMCP server as a subprocess and calls its tools over the
-REAL MCP protocol (initialize -> list_tools -> call_tool). Kept here so each agent's
-tool access is a thin switch:
-  * inproc -> direct in-process function call (CI/dev, zero overhead)
-  * stdio  -> the genuine protocol handshake against the server subprocess
+Two real transports, one persistent session per server:
+  * stdio -> spawn the department's FastMCP server as a subprocess (local/dev).
+  * http  -> connect to a FastMCP server running as its OWN container over
+             Streamable HTTP. This is the production shape: the tool server holds
+             the only mount of the department database, so the agent process
+             physically cannot reach the data except through the tool contract.
+(mcp_mode=inproc bypasses this module: shared/tool_agent.py calls the FastMCP
+registry in-process for $0, zero-overhead CI.)
 
-INTERVIEW NOTE: this is the vertical axis (agent -> its own tools) actually spoken
-over MCP, not faked with a Python import. Per call we spawn the server, handshake,
-and tear down — simple and obviously-correct; a persistent session is a production
-optimization (and lands naturally in the LangGraph/ReAct rebuild).
+INTERVIEW NOTE: the session is persistent. v1 spawned the server, handshook
+(initialize -> list_tools) and tore it down on EVERY tool call — fine for one call,
+but a ReAct loop makes several per turn and each spawn cost hundreds of ms. Now the
+handshake happens once per process; a dead session is reconnected on the next call.
+The sync graph nodes drive the async client through a dedicated event-loop thread.
 """
 from __future__ import annotations
 
@@ -18,7 +22,23 @@ import json
 import os
 import sys
 import threading
+from contextlib import AsyncExitStack
 from typing import Any
+
+import structlog
+
+logger = structlog.get_logger("mcp")
+
+# WHY these bounds: a tool server that vanished mid-session leaves the MCP
+# request waiting for a reply that never comes. The per-request read timeout
+# turns that into an error the session can recover from (reconnect once), and
+# the outer wait keeps everything inside Front Desk's delegation budget.
+_CALL_TIMEOUT = 15.0
+_TOOL_READ_TIMEOUT = 8.0
+# WHY a short connect timeout: a dead tool server must surface as a quick, clean
+# tool error (so the agent reports "carrier unavailable" itself) rather than eat
+# the whole delegation budget and be cancelled by Front Desk.
+_CONNECT_TIMEOUT = 3.0
 
 
 def _server_params(server_module: str):
@@ -27,8 +47,7 @@ def _server_params(server_module: str):
     # the subprocess must import shared/ + agents/ and see the same DB/env
     env = dict(os.environ)
     env.setdefault("PYTHONPATH", ".")
-    return StdioServerParameters(
-        command=sys.executable, args=["-m", server_module], env=env)
+    return StdioServerParameters(command=sys.executable, args=["-m", server_module], env=env)
 
 
 def _unwrap(result) -> Any:
@@ -48,64 +67,206 @@ def _unwrap(result) -> Any:
         return texts
 
 
-async def _with_session(server_module: str, fn):
-    from mcp import ClientSession
-    from mcp.client.stdio import stdio_client
+class _Session:
+    """One long-lived MCP ClientSession, owned by a background event loop.
 
-    async with stdio_client(_server_params(server_module)) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            return await fn(session)
+    WHY a dedicated loop thread: anyio's transport context managers are bound to
+    the task that entered them, so the connection lives in one long-running task
+    (`_keeper`) while individual tool calls are scheduled as separate tasks on the
+    same loop. Callers are sync graph nodes; they block on a future."""
+
+    def __init__(self, target: str, transport: str) -> None:
+        self.target = target
+        self.transport = transport
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._session = None
+        self._close_evt: asyncio.Event | None = None
+        self._ready: threading.Event = threading.Event()
+        self._error: BaseException | None = None
+        self._lock = threading.Lock()
+
+    # -- lifecycle -------------------------------------------------------------
+    def _start_loop(self) -> None:
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        t = threading.Thread(target=loop.run_forever, name=f"mcp-{self.target}", daemon=True)
+        t.start()
+        self._thread = t
+
+    async def _keeper(self) -> None:
+        from mcp import ClientSession
+
+        self._close_evt = asyncio.Event()
+        try:
+            async with AsyncExitStack() as stack:
+                if self.transport == "http":
+                    from mcp.client.streamable_http import streamable_http_client
+                    read, write, _sid = await stack.enter_async_context(
+                        streamable_http_client(self.target))
+                else:
+                    from mcp.client.stdio import stdio_client
+                    read, write = await stack.enter_async_context(
+                        stdio_client(_server_params(self.target)))
+                session = await stack.enter_async_context(ClientSession(read, write))
+                init = await session.initialize()
+                logger.info("mcp_session_open", server=self.target, transport=self.transport,
+                            server_name=getattr(init.serverInfo, "name", ""))
+                self._session = session
+                self._ready.set()
+                await self._close_evt.wait()
+        except BaseException as exc:  # noqa: BLE001 - surfaced to the caller
+            self._error = exc
+            self._ready.set()
+        finally:
+            self._session = None
+
+    def _ensure(self) -> None:
+        with self._lock:
+            if self._session is not None:
+                return
+            if self._loop is None or not (self._thread and self._thread.is_alive()):
+                self._start_loop()
+            self._ready.clear()
+            self._error = None
+            keeper = asyncio.run_coroutine_threadsafe(self._keeper(), self._loop)
+            self._ready.wait(timeout=_CONNECT_TIMEOUT)
+            if self._error is not None:
+                err, self._error = self._error, None
+                raise RuntimeError(f"MCP connect to {self.target} failed: {err}") from err
+            if self._session is None:
+                keeper.cancel()   # don't leave a connect attempt dangling on the loop
+                raise RuntimeError(f"MCP connect to {self.target} timed out after {_CONNECT_TIMEOUT}s")
+
+    def close(self) -> None:
+        with self._lock:
+            if self._loop is None:
+                return
+            if self._close_evt is not None and self._session is not None:
+                self._loop.call_soon_threadsafe(self._close_evt.set)
+            self._session = None
+
+    # -- calls ------------------------------------------------------------------
+    def run(self, fn, retry_once: bool = True) -> Any:
+        """Run `await fn(session)` on the session's loop; reconnect once on a
+        transport failure (a crashed subprocess / dropped HTTP session)."""
+        self._ensure()
+        fut = asyncio.run_coroutine_threadsafe(fn(self._session), self._loop)
+        try:
+            return fut.result(timeout=_CALL_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, _ToolError) or not retry_once:
+                raise
+            logger.warning("mcp_session_reset", server=self.target, error=str(exc))
+            self.close()
+            return self.run(fn, retry_once=False)
 
 
-def _run(coro, span_name: str | None = None, span_attrs: dict | None = None) -> Any:
-    """Run a coroutine to completion even when an event loop is already running on
-    this thread (agent handlers run inside one) — use a dedicated worker thread.
-
-    Captures the caller's OTel context and re-attaches it in the worker so the MCP
-    span joins the same trace instead of being orphaned by the thread boundary."""
-    from contextlib import nullcontext
-    from shared.telemetry import current_context, span, use_context
-
-    ctx = current_context()
-    box: dict[str, Any] = {}
-
-    def runner() -> None:
-        with use_context(ctx):
-            cm = span(span_name, **(span_attrs or {})) if span_name else nullcontext()
-            with cm:
-                try:
-                    box["value"] = asyncio.run(coro)
-                except BaseException as exc:  # noqa: BLE001 - re-raised on caller thread
-                    box["error"] = exc
-
-    t = threading.Thread(target=runner)
-    t.start()
-    t.join()
-    if "error" in box:
-        raise box["error"]
-    return box["value"]
+    async def arun(self, fn, retry_once: bool = True) -> Any:
+        """Awaitable twin of run(): the caller's loop awaits the session loop's
+        future instead of blocking a thread — what lets the async ReAct loop run
+        several tool calls concurrently."""
+        import asyncio
+        await asyncio.to_thread(self._ensure)
+        fut = asyncio.run_coroutine_threadsafe(fn(self._session), self._loop)
+        try:
+            return await asyncio.wait_for(asyncio.wrap_future(fut), timeout=_CALL_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, _ToolError) or not retry_once:
+                raise
+            logger.warning("mcp_session_reset", server=self.target, error=str(exc))
+            self.close()
+            return await self.arun(fn, retry_once=False)
 
 
-def list_tools(server_module: str) -> list[str]:
-    """The MCP discovery handshake: what tools does this server expose?"""
+class _ToolError(RuntimeError):
+    """The tool ran and reported an error (isError) — not a transport failure,
+    so it must NOT trigger a reconnect-and-retry (the tool may not be idempotent)."""
+
+
+_SESSIONS: dict[tuple[str, str], _Session] = {}
+_SESSIONS_LOCK = threading.Lock()
+
+
+def session_for(target: str, transport: str = "stdio") -> _Session:
+    key = (transport, target)
+    with _SESSIONS_LOCK:
+        s = _SESSIONS.get(key)
+        if s is None:
+            s = _SESSIONS[key] = _Session(target, transport)
+        return s
+
+
+def close_all() -> None:
+    with _SESSIONS_LOCK:
+        for s in _SESSIONS.values():
+            s.close()
+        _SESSIONS.clear()
+
+
+def _spanned(name: str, attrs: dict, fn):
+    from shared.telemetry import span
+    with span(name, **attrs):
+        return fn()
+
+
+def _tools_from(res) -> list[dict]:
+    return [{
+        "name": t.name,
+        "description": t.description or "",
+        "input_schema": t.inputSchema,
+        "annotations": t.annotations.model_dump(exclude_none=True) if t.annotations else None,
+    } for t in res.tools]
+
+
+def _call_fn(tool: str, arguments: dict):
     async def fn(session):
-        tools = await session.list_tools()
-        return [t.name for t in tools.tools]
-
-    return _run(_with_session(server_module, fn), span_name="mcp.list_tools",
-                span_attrs={"mcp.server": server_module, "mcp.transport": "stdio"})
-
-
-def call_tool(server_module: str, tool: str, arguments: dict) -> Any:
-    """Call one MCP tool over stdio, synchronously (safe from sync graph nodes)."""
-    async def fn(session):
-        res = await session.call_tool(tool, arguments)
+        from datetime import timedelta
+        res = await session.call_tool(tool, arguments,
+                                      read_timeout_seconds=timedelta(seconds=_TOOL_READ_TIMEOUT))
         if res.isError:
             msg = [getattr(c, "text", "") for c in res.content]
-            raise RuntimeError(f"MCP tool {tool!r} returned an error: {msg}")
+            raise _ToolError(f"MCP tool {tool!r} returned an error: {msg}")
         return _unwrap(res)
+    return fn
 
-    return _run(_with_session(server_module, fn), span_name="mcp.call_tool",
-                span_attrs={"mcp.tool": tool, "mcp.server": server_module,
-                            "mcp.transport": "stdio"})
+
+async def alist_tools(target: str, transport: str = "stdio") -> list[dict]:
+    from shared.telemetry import span
+    with span("mcp.list_tools", **{"mcp.server": target, "mcp.transport": transport}):
+        async def fn(session):
+            return _tools_from(await session.list_tools())
+        return await session_for(target, transport).arun(fn)
+
+
+async def acall_tool(target: str, tool: str, arguments: dict, transport: str = "stdio") -> Any:
+    from shared.telemetry import span
+    with span("mcp.call_tool", **{"mcp.tool": tool, "mcp.server": target,
+                                  "mcp.transport": transport}):
+        return await session_for(target, transport).arun(_call_fn(tool, arguments))
+
+
+def list_tools(target: str, transport: str = "stdio") -> list[dict]:
+    """The MCP discovery handshake: what tools does this server expose?
+
+    Returns [{"name", "description", "input_schema", "annotations"}] — the JSON
+    schemas the model will reason over, plus the behavioural hints (readOnly /
+    idempotent / destructive) the agent uses to pick a retry policy."""
+    async def fn(session):
+        res = await session.list_tools()
+        return [{
+            "name": t.name,
+            "description": t.description or "",
+            "input_schema": t.inputSchema,
+            "annotations": t.annotations.model_dump(exclude_none=True) if t.annotations else None,
+        } for t in res.tools]
+
+    return _spanned("mcp.list_tools", {"mcp.server": target, "mcp.transport": transport},
+                    lambda: session_for(target, transport).run(fn))
+
+
+def call_tool(target: str, tool: str, arguments: dict, transport: str = "stdio") -> Any:
+    """Call one MCP tool synchronously (safe from sync graph nodes)."""
+    return _spanned("mcp.call_tool", {"mcp.tool": tool, "mcp.server": target,
+                                      "mcp.transport": transport},
+                    lambda: session_for(target, transport).run(_call_fn(tool, arguments)))

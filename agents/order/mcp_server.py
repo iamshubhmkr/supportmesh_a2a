@@ -1,14 +1,19 @@
 """Logistics department's MCP server: the only way to touch order data.
-Includes an injectable failure flag for the Phase-5 resilience demo."""
+Includes an injectable failure flag for the resilience demo. Runs in-process,
+over stdio, or as its own Streamable-HTTP service (see billing/mcp_server.py)."""
 from __future__ import annotations
 
 import os
 import sqlite3
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
 from shared.config import get_settings
 
-mcp = FastMCP("order-tools")
+mcp = FastMCP("order-tools",
+              host=os.getenv("MCP_HOST", "0.0.0.0"),
+              port=int(os.getenv("MCP_PORT", "9003")))
 
 
 def _con() -> sqlite3.Connection:
@@ -30,11 +35,13 @@ def track_order_impl(order_id: str) -> dict:
     return dict(row) if row else {"error": "order_not_found", "order_id": order_id}
 
 
-@mcp.tool()
+# readOnlyHint tells the agent this lookup is safe to retry on a carrier blip.
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def track_order(order_id: str) -> dict:
-    """Get shipment status, carrier, tracking and ETA for an order."""
+    """Get shipment status (placed|packed|shipped|delivered), carrier, tracking
+    number and ETA for an order id."""
     return track_order_impl(order_id)
 
 
 if __name__ == "__main__":
-    mcp.run()
+    mcp.run(transport=os.getenv("MCP_TRANSPORT", "stdio"))  # type: ignore[arg-type]

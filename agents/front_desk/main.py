@@ -24,7 +24,15 @@ if get_settings().a2a_mode == "inproc":
     import agents.knowledge.agent  # noqa: F401
 
 init_tracing("front-desk-agent")
-app: FastAPI = make_app(card(), handle)
+
+
+async def _ready() -> dict:
+    # Front Desk can only work if it has discovered at least one peer's card
+    from agents.front_desk.discovery import peer_index
+    return {"peers_discovered": bool(peer_index(refresh=True))}
+
+
+app: FastAPI = make_app(card(), handle, ready_check=_ready, department="front_desk")
 
 
 class ChatIn(BaseModel):
@@ -51,7 +59,7 @@ async def chat_stream(body: ChatIn):
             while not task.done() or not queue.empty():
                 try:
                     ev = await asyncio.wait_for(queue.get(), timeout=0.25)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
                 yield f"event: task_update\ndata: {json.dumps(ev)}\n\n"
             try:

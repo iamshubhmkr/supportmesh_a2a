@@ -17,7 +17,11 @@ jobs:
       # RAG layer falls back to TF-IDF), NO AWS. The whole suite runs on the mock
       # provider, so CI spends $0 on Bedrock.
       - name: Install
-        run: pip install -r requirements.txt pytest pytest-asyncio fakeredis pyyaml
+        run: pip install -r requirements.txt pytest pytest-asyncio fakeredis pyyaml ruff
+
+      # correctness lint only (pyflakes/pycodestyle-errors/bugbear); style nits are off
+      - name: Lint
+        run: ruff check .
 
       - name: Seed business data
         run: PYTHONPATH=. python data/seed_db.py
@@ -25,5 +29,29 @@ jobs:
       - name: Unit + integration tests (mock LLM, real in-proc + HTTP A2A + MCP stdio)
         run: PYTHONPATH=. pytest -q
 
-      - name: System eval harness (15 scenarios, must pass on mock)
+      - name: System eval harness (16 scenarios + trajectories + retrieval, must pass on mock)
         run: PYTHONPATH=. python evals/run_e2e.py
+
+  # the images must build and the real wire path must come up: this is what a
+  # green in-process suite cannot prove (the v1 lesson).
+  compose-smoke:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: docker compose build billing-mcp billing order-mcp order knowledge front_desk
+      - name: Boot the mesh (mock provider, real HTTP A2A + HTTP MCP)
+        run: |
+          docker compose up -d redis billing-mcp order-mcp knowledge billing order front_desk
+          for i in $(seq 1 40); do
+            curl -sf localhost:8001/ready && break; sleep 3; done
+          curl -sf localhost:8001/ready
+      - name: Flagship turn over the wire
+        run: |
+          curl -sf -X POST localhost:8001/chat -H 'content-type: application/json' \
+            -d '{"text":"I was charged twice for order #4521 and it still hasn'"'"'t shipped.","context_id":"ci"}' \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['waiting_on']=='billing', d; print('ok:', d['reply'][:80])"
+      - name: Teardown
+        if: always()
+        run: docker compose down -v

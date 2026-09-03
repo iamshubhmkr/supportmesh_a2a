@@ -30,3 +30,25 @@ def test_trace_context_propagates_across_inject_extract():
             child_tid = _current_trace_id()
 
     assert child_tid == parent_tid
+
+
+def test_log_lines_carry_agent_and_trace_id(capsys):
+    """Coding standard: every log line carries agent + trace_id (+ span_id)."""
+    import json
+    import os
+    import structlog
+    from opentelemetry.sdk.trace import TracerProvider
+    import shared.telemetry as tel
+
+    os.environ["LOG_FORMAT"] = "json"
+    try:
+        tel.configure_logging("billing-agent")
+        tracer = TracerProvider().get_tracer("t")
+        with tracer.start_as_current_span("op"):
+            structlog.get_logger("x").info("hello", task_id="t1")
+    finally:
+        os.environ.pop("LOG_FORMAT", None)
+        tel.configure_logging("test")
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["agent"] == "billing-agent" and line["event"] == "hello"
+    assert len(line["trace_id"]) == 32 and len(line["span_id"]) == 16

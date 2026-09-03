@@ -1,0 +1,50 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EcrLogin",
+      "Effect": "Allow",
+      "Action": ["ecr:GetAuthorizationToken"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "EcrPushSupportmeshImages",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability", "ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload",
+        "ecr:PutImage", "ecr:UploadLayerPart", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+        "ecr:DescribeRepositories"
+      ],
+      "Resource": "arn:aws:ecr:<REGION>:<ACCOUNT>:repository/supportmesh-*"
+    },
+    {
+      "Sid": "EcsRollServices",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:UpdateService", "ecs:DescribeServices", "ecs:ListTasks", "ecs:DescribeTasks",
+        "ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnLikeIfExists": {
+          "ecs:cluster": "arn:aws:ecs:<REGION>:<ACCOUNT>:cluster/supportmesh"
+        }
+      }
+    },
+    {
+      "Sid": "PassTaskRoles",
+      "Effect": "Allow",
+      "Action": ["iam:PassRole"],
+      "Resource": [
+        "arn:aws:iam::<ACCOUNT>:role/supportmesh-task",
+        "arn:aws:iam::<ACCOUNT>:role/supportmesh-execution"
+      ]
+    },
+    {
+      "Sid": "ReadPublicIpForSmoke",
+      "Effect": "Allow",
+      "Action": ["ec2:DescribeNetworkInterfaces"],
+      "Resource": "*"
+    }
+  ]
+}

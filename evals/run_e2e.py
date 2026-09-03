@@ -43,6 +43,14 @@ def _judge(issue: str, reply: str) -> bool:
         return False
 
 
+def _trajectory(dept: str, ctx: str) -> list[str]:
+    if dept != "billing":
+        return []
+    from agents.billing.agent import _GRAPH
+    st = _GRAPH.get_state({"configurable": {"thread_id": ctx}})
+    return [e["name"] for e in (st.values.get("tool_log") or [])]
+
+
 @dataclass
 class ScenarioResult:
     name: str
@@ -52,9 +60,12 @@ class ScenarioResult:
     routing_ok: int = 0
     resolved_checks: int = 0
     resolved_ok: int = 0
+    trajectory_checks: int = 0
+    trajectory_ok: int = 0
     judged_pass: bool = False
     is_degradation: bool = False
     latency_ms: float = 0.0
+    cost_usd: float = 0.0
     final_reply: str = ""
 
 
@@ -108,11 +119,21 @@ async def run_scenario(sc: dict) -> ScenarioResult:
                 r.checks += 1
                 reply = last.get("reply", "").lower()
                 r.passed += any(w.lower() in reply for w in turn["expect_contains_any"])
+            if "expect_trajectory" in turn:
+                # trajectory eval: which tools the specialist's model actually called,
+                # in order (read from its checkpointed tool_log) — the final text can
+                # be right for the wrong reasons; the trajectory can't.
+                for dept, expected in turn["expect_trajectory"].items():
+                    r.checks += 1; r.trajectory_checks += 1
+                    ok = _trajectory(dept, ctx) == list(expected)
+                    r.passed += ok; r.trajectory_ok += ok
     finally:
         for k, v in saved.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
     r.latency_ms = (time.perf_counter() - t0) * 1000
+    from shared.llm_client import session_cost
+    r.cost_usd = round(session_cost(ctx), 6)   # per-scenario spend (the budget session)
     r.final_reply = last.get("reply", "")
     r.judged_pass = _judge(issue, r.final_reply)
     return r
@@ -127,11 +148,18 @@ class Metrics:
     routing_ok: int = 0
     resolved_checks: int = 0
     resolved_ok: int = 0
+    trajectory_checks: int = 0
+    trajectory_ok: int = 0
     judged: int = 0
     judged_pass: int = 0
     degradation_total: int = 0
     degradation_ok: int = 0
     avg_latency_ms: float = 0.0
+    p50_latency_ms: float = 0.0
+    p95_latency_ms: float = 0.0
+    total_cost_usd: float = 0.0
+    retrieval_recall: float = 1.0
+    retrieval_mrr: float = 1.0
     results: list = field(default_factory=list)
 
     @property
@@ -168,6 +196,7 @@ async def run_all(reseed: bool = True) -> Metrics:
         m.checks += r.checks; m.passed += r.passed
         m.routing_checks += r.routing_checks; m.routing_ok += r.routing_ok
         m.resolved_checks += r.resolved_checks; m.resolved_ok += r.resolved_ok
+        m.trajectory_checks += r.trajectory_checks; m.trajectory_ok += r.trajectory_ok
         m.judged += 1; m.judged_pass += int(r.judged_pass)
         if r.is_degradation:
             m.degradation_total += 1
@@ -175,6 +204,14 @@ async def run_all(reseed: bool = True) -> Metrics:
         latencies.append(r.latency_ms)
         m.results.append(r)
     m.avg_latency_ms = sum(latencies) / len(latencies) if latencies else 0.0
+    if latencies:
+        srt = sorted(latencies)
+        m.p50_latency_ms = srt[len(srt) // 2]
+        m.p95_latency_ms = srt[min(len(srt) - 1, int(round(0.95 * (len(srt) - 1))))]
+    m.total_cost_usd = round(sum(r.cost_usd for r in m.results), 6)
+    from evals.retrieval_eval import evaluate as retrieval_eval
+    rm = retrieval_eval(k=3)
+    m.retrieval_recall, m.retrieval_mrr = rm.recall_at_k, rm.mrr
     return m
 
 
@@ -184,7 +221,8 @@ async def main(demo: bool = False) -> int:
     for r in m.results:
         status = "PASS" if r.passed == r.checks else "PARTIAL"
         judged = "✓" if r.judged_pass else "✗"
-        print(f"[{status:7}] {r.name:26} {r.passed}/{r.checks}  judge:{judged}  {r.latency_ms:6.0f}ms")
+        print(f"[{status:7}] {r.name:26} {r.passed}/{r.checks}  judge:{judged}  "
+              f"{r.latency_ms:6.0f}ms  ${r.cost_usd:.4f}")
         if demo:
             print(f"            -> {r.final_reply[:90]}")
     print("=" * 64)
@@ -192,9 +230,12 @@ async def main(demo: bool = False) -> int:
     print(f"task-check success:  {m.passed}/{m.checks} ({m.check_rate*100:.0f}%)")
     print(f"routing accuracy:    {m.routing_accuracy*100:.0f}%")
     print(f"resolution rate:     {m.resolution_rate*100:.0f}%")
+    print(f"tool trajectories:   {m.trajectory_ok}/{m.trajectory_checks} exact")
     print(f"LLM-judged success:  {m.judged_pass}/{m.judged} ({m.judged_success*100:.0f}%)")
     print(f"graceful degradation:{m.degradation_ok}/{m.degradation_total} ({m.degradation_rate*100:.0f}%)")
-    print(f"avg latency:         {m.avg_latency_ms:.0f}ms")
+    print(f"latency avg/p50/p95: {m.avg_latency_ms:.0f} / {m.p50_latency_ms:.0f} / {m.p95_latency_ms:.0f} ms")
+    print(f"total cost:          ${m.total_cost_usd:.4f}  (mock/replay = $0)")
+    print(f"retrieval Recall@3:  {m.retrieval_recall*100:.0f}%   MRR: {m.retrieval_mrr:.2f}")
     return 0 if m.passed == m.checks else 1
 
 

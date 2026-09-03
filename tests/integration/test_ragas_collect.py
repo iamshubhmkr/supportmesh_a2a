@@ -1,7 +1,7 @@
 """The RAGAS collect step (main env) must build a well-formed dataset at $0.
 
 Scoring itself runs in the isolated .venv-eval with a Bedrock judge (see
-evals/README.md); here we just gate that the Knowledge agent produces the rows
+evals/README.ipynb); here we just gate that the Knowledge agent produces the rows
 RAGAS needs — question, answer, retrieved contexts, ground truth.
 """
 import pytest

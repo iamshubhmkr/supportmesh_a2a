@@ -1,8 +1,8 @@
 {
   "permissions": {
     "allow": [
-      "Bash(make:*)", "Bash(pytest:*)", "Bash(docker compose:*)",
-      "Bash(pip install:*)", "Bash(python:*)", "Bash(git:*)",
+      "Bash(make:*)", "Bash(pytest:*)", "Bash(docker compose:*)", "Bash(ruff:*)",
+      "Bash(pip install:*)", "Bash(python:*)", "Bash(git:*)", "Bash(curl:*)",
       "Read(./**)", "Edit(./**)", "Write(./**)"
     ],
     "deny": [

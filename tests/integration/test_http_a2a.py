@@ -149,3 +149,66 @@ async def test_flagship_double_charge_over_http(http_mesh):
     # final reply merges BOTH the refund (billing) and the order status (order)
     assert ("refund" in t2["reply"].lower()) or ("4242" in t2["reply"])
     assert "headphones" in t2["reply"].lower()
+
+
+@pytest.mark.asyncio
+async def test_timeout_cancels_peer_task_over_the_wire(seeded_db):
+    """A peer that is too slow gets tasks/cancel: the task ends CANCELED on the
+    server (not orphaned in WORKING) and the caller raises TimeoutError."""
+    import asyncio
+    from shared.a2a_common import make_app, build_card, call_peer_http, is_canceled
+    from shared.schemas import DelegationResult
+
+    seen_task: dict = {}
+
+    async def slow(text, ctx):
+        # a cooperative handler: notice the cancel between "steps"
+        for _ in range(40):
+            await asyncio.sleep(0.1)
+            if any(is_canceled(t) for t in seen_task.values()):
+                return DelegationResult(agent="slow", state="canceled", text="stopped")
+        return DelegationResult(agent="slow", state="completed", text="late")
+
+    port = _free_port()
+    card = build_card("Slow Agent", "sleeps", f"http://127.0.0.1:{port}",
+                      [{"id": "nap", "name": "Nap", "description": "sleeps", "tags": ["slow"]}])
+    threading.Thread(target=_serve, args=(make_app(card, slow), port), daemon=True).start()
+    assert _wait_health(port)
+
+    events: list[dict] = []
+    with pytest.raises(asyncio.TimeoutError):
+        await call_peer_http(f"http://127.0.0.1:{port}", "go", "cancel-ctx", timeout=0.6,
+                             on_event=events.append)
+    assert events and events[-1]["state"] == "canceled"   # the cancel was acknowledged
+
+    # the server-side task is now CANCELED (tasks/get over the wire)
+    from a2a.client.client_factory import create_client
+    from a2a.client.client import ClientConfig
+    from a2a.types import TaskState
+    client = await create_client(f"http://127.0.0.1:{port}", ClientConfig(streaming=False,
+                                 httpx_client=httpx.AsyncClient()))
+    # find the task id from the last working event's stream is not exposed; list tasks instead
+    from a2a.types import ListTasksRequest
+    tasks = (await client.list_tasks(ListTasksRequest())).tasks
+    assert tasks and tasks[-1].status.state == TaskState.TASK_STATE_CANCELED
+
+
+@pytest.mark.asyncio
+async def test_slow_peer_beyond_httpx_default_read_timeout_still_completes(seeded_db):
+    """A specialist whose single step takes > 5 s (a real Bedrock call) must not be
+    aborted by httpx's default read timeout; the delegation budget is the only limit."""
+    import asyncio
+    from shared.a2a_common import make_app, build_card, call_peer_http
+    from shared.schemas import DelegationResult
+
+    async def slow(text, ctx):
+        await asyncio.sleep(6.5)            # longer than httpx's 5 s default, no progress events
+        return DelegationResult(agent="slow", state="completed", text="took a while")
+
+    port = _free_port()
+    card = build_card("Slow Agent", "sleeps", f"http://127.0.0.1:{port}",
+                      [{"id": "nap", "name": "Nap", "description": "sleeps", "tags": ["slow"]}])
+    threading.Thread(target=_serve, args=(make_app(card, slow), port), daemon=True).start()
+    assert _wait_health(port)
+    res = await call_peer_http(f"http://127.0.0.1:{port}", "go", "slow-ctx", timeout=20)
+    assert res.state == "completed" and res.text == "took a while"

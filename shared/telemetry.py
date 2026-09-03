@@ -18,9 +18,42 @@ from shared.config import get_settings
 _TRACER = None
 
 
+def configure_logging(service_name: str) -> None:
+    """structlog: every line carries agent (service), trace_id and span_id.
+
+    WHY: the coding standard says so, and it's what makes a log line jump to its
+    Jaeger trace. LOG_FORMAT=json (compose) for machines; console for a terminal."""
+    import logging
+    import os
+    import structlog
+
+    def add_trace(_logger, _method, event: dict) -> dict:
+        event.setdefault("agent", service_name)
+        try:
+            from opentelemetry import trace
+            ctx = trace.get_current_span().get_span_context()
+            if ctx and ctx.is_valid:
+                event["trace_id"] = format(ctx.trace_id, "032x")
+                event["span_id"] = format(ctx.span_id, "016x")
+        except Exception:
+            pass
+        return event
+
+    renderer = (structlog.processors.JSONRenderer() if os.getenv("LOG_FORMAT", "") == "json"
+                else structlog.dev.ConsoleRenderer())
+    structlog.configure(
+        processors=[structlog.contextvars.merge_contextvars, add_trace,
+                    structlog.processors.add_log_level,
+                    structlog.processors.TimeStamper(fmt="iso"), renderer],
+        wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
+        cache_logger_on_first_use=False,
+    )
+
+
 def init_tracing(service_name: str) -> None:
     global _TRACER
     s = get_settings()
+    configure_logging(service_name)
     try:
         from opentelemetry import trace
         from opentelemetry.sdk.resources import Resource

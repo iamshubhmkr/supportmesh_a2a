@@ -1,178 +1,192 @@
-"""Billing Agent internals: a LangGraph StateGraph with a checkpointer and a
-human-in-the-loop interrupt.
+"""Billing Agent internals: an async ReAct tool-calling LangGraph over the Finance
+MCP server, checkpointed, with TWO human-in-the-loop guards on the refund.
 
-Flow:  parse_order -> investigate
-  investigate reads the charges; if it finds a duplicate it PAUSES the graph with
-  interrupt() to ask the customer for card verification, then (on resume) refunds.
-
-INTERVIEW NOTE: the verification pause is a real LangGraph `interrupt()` over a
-checkpointer, not a hand-rolled "awaiting_verification" flag. The A2A context_id is
-used as the checkpointer thread_id, so the durable graph state resumes across A2A
-turns — INPUT_REQUIRED on the wire and interrupt() in the graph are the same pause.
-
-Tool access respects mcp_mode: stdio = real MCP protocol, inproc = direct call.
-State durability: with TASK_STORE_BACKEND=redis the checkpointer persists to Redis
-(shared/checkpoint.py), so a pause survives a Billing restart; otherwise in-memory
-(resumes across turns within the process — the infra-free test default).
+The model discovers `find_charges` / `issue_refund` over MCP and decides when to
+call them. Before `issue_refund` executes, a guard PAUSES the graph with
+LangGraph `interrupt()`:
+  1. card verification by the CUSTOMER (always) — resumed by the next A2A turn;
+  2. approval by a Finance OPERATOR (amount >= REFUND_APPROVAL_THRESHOLD_INR) —
+     resumed from the operator console (`POST /approvals/{context_id}`), while
+     the customer's task stays INPUT_REQUIRED ("awaiting Finance approval").
+The A2A context_id is the checkpointer thread_id, so both pauses are durable:
+with TASK_STORE_BACKEND=redis the checkpointer persists to Redis
+(shared/checkpoint.py) and a pause survives a Billing restart.
 """
 from __future__ import annotations
 
-import asyncio
 import re
-import uuid
-from typing import TypedDict
 
-from langgraph.graph import StateGraph, START, END
-from langgraph.types import interrupt, Command
+from langgraph.types import interrupt
 
 from shared.a2a_common import register_peer
 from shared.config import get_settings
-from shared.llm_client import LLMClient
+from shared.llm_client import LLMResponse, ToolCall, register_mock_policy
 from shared.schemas import DelegationResult
+from shared.tool_agent import (
+    REPORT_TOOL, ToolAgentSpec, ToolBackend, ahandle, build_tool_agent,
+    last_tool_result, user_text,
+)
+from shared import tool_agent
 from agents.billing import mcp_server as tools
 from agents.billing.card import card as _card
 
+_SYSTEM = (
+    "You are the Finance department's billing agent. Investigate the charges on the "
+    "order the customer mentions using your tools. A duplicate billing is two "
+    "'captured' charges with the same amount on one order. If you find one, refund "
+    "the LATER duplicate charge with issue_refund (the system verifies the customer's "
+    "card — and, for large amounts, obtains Finance approval — before it executes; if "
+    "the tool returns an error such as verification_failed or approval_denied you must "
+    "report status 'rejected'). Never refund without evidence from find_charges. "
+    "If no order number is present, report 'rejected'. If a tool is unavailable, "
+    "report 'failed'. Always finish with report_outcome, summarising the outcome and, "
+    "for a refund, the amount, in one or two customer-facing sentences."
+)
 
-class BState(TypedDict, total=False):
-    text: str
-    context_id: str
-    order_id: str
-    charges: list[dict]
-    duplicate: dict | None
-    result: DelegationResult
-
-
-# ---- MCP tool access (respects mcp_mode) ------------------------------------
-# stdio -> call the Billing MCP server over the real protocol; inproc -> direct.
-_MCP_SERVER = "agents.billing.mcp_server"
-
-
-def _find_charges(order_id: str) -> list[dict]:
-    if get_settings().mcp_mode == "stdio":
-        from shared import mcp_client
-        return mcp_client.call_tool(_MCP_SERVER, "find_charges", {"order_id": order_id})
-    return tools.find_charges_impl(order_id)
+VERIFY_QUESTION = ("I found a duplicate charge on this order. To process the refund, "
+                   "please confirm the last 4 digits of the card used.")
 
 
-def _issue_refund(charge_id: str) -> dict:
-    key = str(uuid.uuid4())
-    if get_settings().mcp_mode == "stdio":
-        from shared import mcp_client
-        return mcp_client.call_tool(
-            _MCP_SERVER, "issue_refund", {"charge_id": charge_id, "idempotency_key": key})
-    return tools.issue_refund_impl(charge_id, idempotency_key=key)
+def _verify_before_refund(args: dict, tool_log: list[dict]) -> dict | None:
+    """Human-in-the-loop guard on the dangerous tool.
 
+    INTERVIEW NOTE: the model may *decide* to refund, but it cannot refund
+    unverified — the guard sits between the decision and the tool. Each pause is
+    a real interrupt() over a checkpointer; on resume LangGraph re-runs the node
+    and each interrupt() call returns its stored answer in order, so everything
+    before them must be idempotent (it's a lookup)."""
+    charge_id = args.get("charge_id")
+    charge = next((c for e in tool_log
+                   if e["name"] == "find_charges" and not e["is_error"]
+                   for c in (e["result"] or []) if c.get("charge_id") == charge_id), None)
+    if charge is None:
+        return {"error": "refund_blocked",
+                "reason": "charge_id was not returned by find_charges for this order"}
 
-# ---- graph nodes ------------------------------------------------------------
-def parse_order(state: BState) -> BState:
-    m = re.search(r"#?(\d{4,})", state["text"])
-    return {"order_id": m.group(1) if m else ""}
+    # pause 1: the customer proves they hold the card
+    answer = interrupt({"question": VERIFY_QUESTION, "audience": "customer"})
+    digits = re.search(r"\b(\d{4})\b", str(answer))
+    if not digits or digits.group(1) != charge["card_last4"]:
+        return {"error": "verification_failed",
+                "reason": "the card digits given do not match this charge"}
 
+    # pause 2: above the threshold, a Finance operator approves the payout
+    amount = float(charge.get("amount_inr") or 0)
+    if amount >= get_settings().refund_approval_threshold_inr:
+        decision = interrupt({
+            "audience": "operator",
+            "question": f"Approve refund of INR {amount:.0f} on charge {charge_id} "
+                        f"(card •••• {charge['card_last4']})?",
+            "charge_id": charge_id, "amount_inr": amount,
+        })
+        if not (isinstance(decision, dict) and decision.get("approved")):
+            return {"error": "approval_denied",
+                    "reason": (decision or {}).get("note") or "Finance declined this refund"}
+        args["approved_by"] = decision.get("by", "operator")
 
-def _detect_duplicate(charges: list[dict]) -> dict | None:
-    seen: dict[float, dict] = {}
-    for c in (x for x in charges if x["status"] == "captured"):
-        if c["amount_inr"] in seen:
-            return c  # second identical-amount captured charge = the duplicate
-        seen[c["amount_inr"]] = c
+    # WHY: the idempotency key must be stable across retries of the same logical
+    # refund; a model-chosen key would differ per attempt. One charge = one key.
+    args["idempotency_key"] = f"refund-{charge_id}"
+    args.pop("approved_by", None)  # not a tool argument; kept out of the MCP call
     return None
 
 
-def investigate(state: BState) -> BState:
-    """Read charges; on a duplicate, pause for verification then refund.
-
-    NOTE: on resume LangGraph re-executes this whole node, so everything before the
-    interrupt() must be idempotent (it is — reads + a refund guarded by an
-    idempotency key)."""
-    if not state.get("order_id"):
-        return {"result": DelegationResult(
-            agent="billing", state="rejected",
-            text="I couldn't find an order number in that request, so Billing can't act on it.")}
-
-    charges = _find_charges(state["order_id"])
-    dup = _detect_duplicate(charges)
-    if dup is None:
-        return {"charges": charges, "duplicate": None, "result": DelegationResult(
-            agent="billing", state="completed",
-            text="I checked the charges on this order and found no duplicate billing.",
-            artifact={"charges": charges})}
-
-    # duplicate found -> human-in-the-loop: pause the graph and ask for verification.
-    answer = interrupt({"question": (
-        "I found a duplicate charge on this order. To process the refund, please "
-        "confirm the last 4 digits of the card used.")})
-
-    digits = re.search(r"\b(\d{4})\b", str(answer))
-    if not digits or digits.group(1) != dup["card_last4"]:
-        return {"charges": charges, "duplicate": dup, "result": DelegationResult(
-            agent="billing", state="rejected",
-            text="Those digits don't match this charge, so I can't process the refund.")}
-
-    res = _issue_refund(dup["charge_id"])
-    summary = LLMClient(agent="billing", session=state.get("context_id")).complete(
-        system="Summarize a refund outcome for a customer in one sentence.",
-        messages=[{"role": "user", "text": f"Refunded charge {dup['charge_id']} "
-                                            f"for INR {dup['amount_inr']}."}],
-        tier="fast",
-    )
-    return {"charges": charges, "duplicate": dup, "result": DelegationResult(
-        agent="billing", state="completed", text=summary,
-        artifact={"refund": res, "amount_inr": dup["amount_inr"]})}
+_SPEC = ToolAgentSpec(
+    agent="billing",
+    system=_SYSTEM,
+    backend=ToolBackend(tools.mcp, "agents.billing.mcp_server", "billing_mcp_url"),
+    guards={"issue_refund": _verify_before_refund},
+    artifact_keys={"find_charges": "charges", "issue_refund": "refund"},
+)
 
 
 def _build_graph():
-    g = StateGraph(BState)
-    g.add_node("parse_order", parse_order)
-    g.add_node("investigate", investigate)
-    g.add_edge(START, "parse_order")
-    g.add_edge("parse_order", "investigate")
-    g.add_edge("investigate", END)
-    # checkpointer makes the graph durable + resumable across turns; thread_id is
-    # the A2A context_id (set in handle()). With TASK_STORE_BACKEND=redis the
-    # checkpoints live in Redis, so the interrupt() pause survives a restart.
     from shared.checkpoint import durable_checkpointer
-    return g.compile(checkpointer=durable_checkpointer("billing:checkpoints"))
+    return build_tool_agent(_SPEC, checkpointer=durable_checkpointer("billing:checkpoints"))
 
 
 _GRAPH = _build_graph()
 
 
 def reset_state() -> None:
-    """Test helper: drop all checkpointed conversations (fresh MemorySaver)."""
+    """Test helper: drop all checkpointed conversations (fresh checkpointer)."""
     global _GRAPH
     _GRAPH = _build_graph()
-
-
-def _run_graph(text: str, context_id: str) -> dict:
-    cfg = {"configurable": {"thread_id": context_id or "default"}}
-    if _GRAPH.get_state(cfg).next:
-        # a previous turn paused at interrupt() (awaiting verification) -> resume it
-        return _GRAPH.invoke(Command(resume=text), cfg)
-    return _GRAPH.invoke({"text": text, "context_id": context_id}, cfg)
+    tool_agent._AWAITING.pop("billing", None)
 
 
 async def handle(text: str, context_id: str) -> DelegationResult:
-    # WHY: run the checkpointed/interrupting graph in an executor thread so its
-    # interrupt() context is isolated from any outer graph (in inproc mode Front
-    # Desk runs us inside its own graph node) and the event loop isn't blocked.
-    # Carry the OTel context across the thread so Billing's LLM/MCP spans stay in
-    # the same trace.
-    from shared.telemetry import current_context, use_context
-
-    ctx = current_context()
-
-    def _job():
-        with use_context(ctx):
-            return _run_graph(text, context_id)
-
-    loop = asyncio.get_running_loop()
-    out = await loop.run_in_executor(None, _job)
-
-    interrupts = out.get("__interrupt__")
-    if interrupts:
-        return DelegationResult(agent="billing", state="input_required",
-                                text=interrupts[0].value["question"])
-    return out["result"]
+    return await ahandle(_GRAPH, _SPEC, text, context_id)
 
 
+# ---- Finance operator console (not A2A: Finance's own internal surface) ------
+def pending_approvals() -> dict[str, dict]:
+    return tool_agent.pending_approvals(_SPEC, _GRAPH)
+
+
+async def resolve_approval(context_id: str, approved: bool, by: str = "operator",
+                           note: str = "") -> DelegationResult:
+    return await tool_agent.resolve_approval(_GRAPH, _SPEC, context_id, approved, by, note)
+
+
+# ---- $0 stand-in for the model's tool decisions (LLM_PROVIDER=mock) ----------
+def _detect_duplicate(charges: list[dict]) -> dict | None:
+    seen: dict[float, dict] = {}
+    for c in (x for x in charges if x.get("status") == "captured"):
+        if c["amount_inr"] in seen:
+            return c  # second identical-amount captured charge = the duplicate
+        seen[c["amount_inr"]] = c
+    return None
+
+
+def _call(name: str, args: dict) -> LLMResponse:
+    return LLMResponse(tool_calls=[ToolCall(id=f"mock-{name}", name=name, arguments=args)])
+
+
+def _report(status: str, summary: str) -> LLMResponse:
+    return _call(REPORT_TOOL, {"status": status, "summary": summary})
+
+
+def _mock_policy(system: str, messages: list[dict], tools_) -> LLMResponse | None:
+    """Scripted version of what Bedrock decides: same tools, same trajectory."""
+    last = last_tool_result(messages)
+    if last is None:
+        m = re.search(r"#?(\d{4,})", user_text(messages))
+        if not m:
+            return _report("rejected", "I couldn't find an order number in that request, "
+                                       "so Billing can't act on it.")
+        return _call("find_charges", {"order_id": m.group(1)})
+    name, result, err = last
+    if name == "find_charges":
+        if err:
+            return _report("failed", "The payments system is temporarily unavailable; "
+                                     "please try again shortly.")
+        dup = _detect_duplicate(result or [])
+        if dup is None:
+            return _report("completed", "I checked the charges on this order and found "
+                                        "no duplicate billing.")
+        return _call("issue_refund", {"charge_id": dup["charge_id"],
+                                      "idempotency_key": "model-chosen"})
+    if name == "issue_refund":
+        if err or not (result or {}).get("ok"):
+            reason = (result or {}).get("error")
+            if reason == "verification_failed":
+                return _report("rejected", "Those digits don't match this charge, so I "
+                                           "can't process the refund.")
+            if reason == "approval_denied":
+                return _report("rejected", "Finance reviewed this refund and declined it; "
+                                           "a specialist will follow up with the reason.")
+            return _report("failed", "The refund couldn't be processed right now; "
+                                     "please try again shortly.")
+        charges = next((tr.get("content") for m in messages
+                        for tr in (m.get("tool_results") or [])
+                        if isinstance(tr.get("content"), list)), [])
+        cid = result.get("charge_id")
+        amt = next((c["amount_inr"] for c in charges if c.get("charge_id") == cid), "")
+        return _report("completed", f"Refunded the duplicate charge {cid} for INR {amt}; "
+                                    "you'll see it on your statement within 5-7 days.")
+    return None
+
+
+register_mock_policy("billing", _mock_policy)
 register_peer("billing", handle, _card())

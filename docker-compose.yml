@@ -23,9 +23,17 @@ services:
       POSTGRES_USER: langfuse
       POSTGRES_PASSWORD: langfuse
       POSTGRES_DB: langfuse
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      retries: 10
   langfuse:
     image: langfuse/langfuse:2
-    depends_on: [langfuse-db]
+    # WHY: Langfuse runs its DB migrations at start and exits if Postgres isn't
+    # accepting connections yet; wait for the health check, and restart on failure.
+    depends_on:
+      langfuse-db: { condition: service_healthy }
+    restart: on-failure
     ports: ["3000:3000"]
     environment:
       DATABASE_URL: postgresql://langfuse:langfuse@langfuse-db:5432/langfuse
@@ -44,10 +52,40 @@ services:
       TASK_STORE_BACKEND: redis
       CACHE_BACKEND: redis
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      LOG_FORMAT: json
     depends_on: { redis: { condition: service_healthy } }
     ports: ["8004:8004"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---- MCP tool servers: each department's tools as their OWN service ----
+  # WHY: the agent container has no path to the department DB except these
+  # tools over Streamable HTTP — the "MCP is the gate" claim made physical.
+  billing-mcp:
+    build: { context: ., dockerfile: agents/billing/Dockerfile }
+    command: ["python", "-m", "agents.billing.mcp_server"]
+    environment:
+      MCP_TRANSPORT: streamable-http
+      MCP_PORT: "9002"
+    volumes: ["billing-data:/app/data"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 9002), 2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  order-mcp:
+    build: { context: ., dockerfile: agents/order/Dockerfile }
+    command: ["python", "-m", "agents.order.mcp_server"]
+    environment:
+      MCP_TRANSPORT: streamable-http
+      MCP_PORT: "9003"
+    volumes: ["order-data:/app/data"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 9003), 2)"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -59,11 +97,16 @@ services:
         required: false   # mock-mode defaults work with no .env; add one for real Bedrock
     environment:
       A2A_MODE: http
+      MCP_MODE: http
+      BILLING_MCP_URL: http://billing-mcp:9002/mcp
       REDIS_URL: redis://redis:6379/0
       TASK_STORE_BACKEND: redis
       CACHE_BACKEND: redis
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
-    depends_on: { redis: { condition: service_healthy } }
+      LOG_FORMAT: json
+    depends_on:
+      redis: { condition: service_healthy }
+      billing-mcp: { condition: service_healthy }
     ports: ["8002:8002"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
@@ -78,11 +121,16 @@ services:
         required: false   # mock-mode defaults work with no .env; add one for real Bedrock
     environment:
       A2A_MODE: http
+      MCP_MODE: http
+      ORDER_MCP_URL: http://order-mcp:9003/mcp
       REDIS_URL: redis://redis:6379/0
       TASK_STORE_BACKEND: redis
       CACHE_BACKEND: redis
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
-    depends_on: { redis: { condition: service_healthy } }
+      LOG_FORMAT: json
+    depends_on:
+      redis: { condition: service_healthy }
+      order-mcp: { condition: service_healthy }
     ports: ["8003:8003"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
@@ -104,6 +152,7 @@ services:
       ORDER_URL: http://order:8003
       KNOWLEDGE_URL: http://knowledge:8004
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      LOG_FORMAT: json
     depends_on:
       billing: { condition: service_healthy }
       order: { condition: service_healthy }
@@ -114,5 +163,10 @@ services:
     build: { context: ., dockerfile: ui/Dockerfile }
     environment:
       FRONT_DESK_URL: http://front_desk:8001
+      BILLING_URL: http://billing:8002   # Finance operator console (approvals)
     depends_on: [front_desk]
     ports: ["8501:8501"]
+
+volumes:
+  billing-data:
+  order-data:

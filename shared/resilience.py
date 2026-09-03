@@ -37,6 +37,24 @@ def retry(fn: Callable[[], T], attempts: int = 3, base_delay: float = 0.05,
     raise last
 
 
+async def aretry(fn, attempts: int = 3, base_delay: float = 0.05, max_delay: float = 1.0,
+                 exceptions: tuple[type[BaseException], ...] = (Exception,)):
+    """retry() for coroutines: `await fn()` with the same jittered backoff, sleeping
+    on the loop instead of blocking a thread."""
+    import asyncio
+    last: BaseException | None = None
+    for i in range(attempts):
+        try:
+            return await fn()
+        except exceptions as exc:
+            last = exc
+            if i == attempts - 1:
+                break
+            await asyncio.sleep(min(max_delay, base_delay * (2 ** i)) * (0.5 + random.random()))
+    assert last is not None
+    raise last
+
+
 class CircuitBreaker:
     """Per-key circuit breaker.
 

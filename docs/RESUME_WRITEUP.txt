@@ -1,0 +1,177 @@
+================================================================================
+SUPPORTMESH — RESUME WRITE-UP
+Two versions: (A) full project entry, (B) tighter bullet-only entry.
+Copy whichever fits your resume format.
+================================================================================
+
+
+================================================================================
+VERSION A — FULL PROJECT ENTRY
+================================================================================
+
+PROJECT NAME
+SupportMesh: Multi-Agent Customer-Support Mesh
+
+DURATION
+Feb 2026 – Sep 2026
+
+DESCRIPTION
+Built a distributed customer-support platform where four autonomous agents
+collaborate across department boundaries over the Agent-to-Agent (A2A) protocol,
+while each specialist reaches its own private tools through MCP tool servers
+running as separate containers. The system models real enterprise workflows where
+billing, logistics, and policy knowledge are owned by different teams with
+different databases, not one shared runtime.
+
+The Front Desk agent plans which departments a customer issue needs, delegates
+independent work in parallel and dependent work in sequence, relays clarification
+questions, and synthesizes one grounded reply. Specialists are ReAct agents: they
+discover their tools over MCP and the model chooses which to call, while code
+guards every dangerous action. The flagship workflow resolves a combined
+duplicate-charge and delayed-shipment issue end to end, pausing for customer card
+verification and, above a threshold, for a Finance operator's approval, with both
+pauses surviving a container restart.
+
+TECHNOLOGY STACK
+Python 3.11, FastAPI, LangGraph, A2A protocol (a2a-sdk 1.1.0), MCP (FastMCP,
+stdio and Streamable HTTP), AWS Bedrock Converse with tool use and prompt
+caching, Claude Haiku/Sonnet, Titan embeddings, Pydantic v2, Redis, SQLite,
+BM25 + hybrid retrieval with reciprocal rank fusion, OpenTelemetry, Jaeger,
+Langfuse, Prometheus metrics, RAGAS, Streamlit, Docker Compose, AWS ECS Fargate,
+ECR, IAM, GitHub Actions
+
+RESPONSIBILITIES
+
+- Architected a distributed multi-agent system of four independently deployable
+  services (Front Desk, Billing, Order, Knowledge) communicating only over the
+  A2A protocol, with capability discovery from Agent Cards, no shared memory, and
+  no cross-agent imports; adding a new department requires zero orchestrator code
+  changes.
+
+- Built agentic specialists as ReAct loops in LangGraph where the model discovers
+  tool schemas over MCP at runtime and selects tools and arguments via Bedrock
+  Converse tool use, with server-declared tool annotations driving the retry
+  policy and a structured outcome contract mapping to A2A task states.
+
+- Implemented two-audience human-in-the-loop approvals using LangGraph
+  interrupt() over a durable Redis checkpointer: customer card verification and
+  Finance operator sign-off above a refund threshold, surfaced as A2A
+  INPUT_REQUIRED, with pauses and pending approvals surviving container restarts.
+
+- Designed the Front Desk planner to emit a dependency-aware delegation plan via
+  schema-validated structured output, executing independent steps in parallel and
+  dependent steps with upstream context attached, with one replan round on
+  rejection and token-budgeted conversation memory with rolling summarization.
+
+- Ran MCP tool servers as isolated containers over Streamable HTTP so agent
+  processes have no path to department databases except through named tools, with
+  persistent sessions, bounded read/connect timeouts, and automatic reconnection.
+
+- Developed a framework-free Knowledge agent implementing corrective RAG: hybrid
+  BM25 and Titan dense retrieval fused by reciprocal rank fusion, section-aware
+  overlapping chunking, a persisted vector index, LLM relevance grading with query
+  rewriting, honest abstention, cited sources, and an embedding-reusing semantic
+  cache.
+
+- Created a centralized Bedrock client enforcing model routing, tool use,
+  structured output, three cache layers (exact, semantic, Bedrock prompt caching),
+  a pre-call budget breaker, per-call input-token budgets that preserve tool-call
+  pairing, calibrated token estimation, per-model concurrency caps, adaptive
+  throttle retries, and Sonnet-to-Haiku fallback.
+
+- Added production hardening including JWT authentication with audience binding
+  and per-skill authorization policies, PII redaction, prompt-injection
+  containment across the A2A boundary, protocol-level task cancellation on
+  timeout, circuit breaking, idempotent refunds with pinned keys, and graceful
+  degradation.
+
+- Instrumented all three observability pillars: W3C trace-context propagation
+  across services and worker threads into a single Jaeger trace, GenAI-convention
+  spans exported to self-hosted Langfuse over OTLP without an SDK, structured JSON
+  logs carrying trace identifiers, and a Prometheus metrics endpoint.
+
+- Built a 16-scenario evaluation harness scoring routing accuracy, resolution
+  rate, exact tool trajectories read from agent checkpoints, LLM-judged task
+  success, graceful-degradation rate, p50/p95 latency, cost per scenario, and
+  retrieval Recall@3/MRR, plus RAGAS scoring in an isolated environment and a
+  record-replay provider enabling zero-cost regression against real model
+  behavior.
+
+- Containerized the full mesh with Docker Compose and built CI/CD with GitHub
+  Actions: lint, 104 tests, and the evaluation harness at zero LLM spend, a
+  compose smoke test booting the real wire path, and an OIDC-authenticated
+  deployment pipeline publishing images to ECR and rolling ECS Fargate services
+  behind a manual approval gate.
+
+
+================================================================================
+VERSION B — TIGHTER BULLET-ONLY ENTRY
+================================================================================
+
+SupportMesh: Multi-Agent Customer-Support Mesh | Python, FastAPI, LangGraph, A2A,
+MCP, AWS Bedrock, RAG, Redis, OpenTelemetry, Docker, ECS Fargate
+
+- Built a distributed mesh of four autonomous agents (Front Desk, Billing, Order,
+  Knowledge) collaborating only over the A2A protocol with Agent Card discovery,
+  no shared memory, and no cross-agent imports.
+
+- Implemented agentic specialists as ReAct loops where the model discovers MCP
+  tool schemas at runtime and chooses tools via Bedrock Converse tool use, with
+  guards enforcing verification before any irreversible action.
+
+- Delivered two-audience human-in-the-loop approvals via LangGraph interrupt() on
+  a Redis checkpointer, surfaced as A2A INPUT_REQUIRED, surviving container
+  restarts mid-conversation.
+
+- Designed a dependency-aware planner using schema-validated structured output,
+  executing independent delegations in parallel and dependent ones in sequence,
+  with replanning and token-budgeted conversation memory.
+
+- Built a framework-free corrective-RAG agent: hybrid BM25 + Titan retrieval with
+  reciprocal rank fusion, relevance grading, query rewriting, abstention,
+  citations, and a semantic cache.
+
+- Centralized Bedrock behind one client enforcing model routing, three cache
+  layers, a pre-call budget breaker, input-token budgeting, throttle fallback, and
+  per-agent cost tracking.
+
+- Hardened with JWT audience-bound auth and per-skill authorization, PII
+  redaction, prompt-injection containment, task cancellation, circuit breaking,
+  and idempotent refunds.
+
+- Instrumented distributed tracing across services and threads into single Jaeger
+  traces, Langfuse LLM observability over OTLP without an SDK, JSON logs with
+  trace IDs, and Prometheus metrics.
+
+- Built a 16-scenario harness scoring routing, tool trajectories, LLM-judged
+  success, degradation, latency percentiles, cost, and retrieval Recall@3/MRR,
+  with record-replay for zero-cost regression against real model behavior.
+
+- Shipped CI/CD with GitHub Actions running lint, 104 tests, and evals at zero
+  spend plus a real-wire compose smoke, and an OIDC deployment pipeline to ECR and
+  ECS Fargate behind a manual approval gate.
+
+
+================================================================================
+NOTES BEFORE YOU USE THIS
+================================================================================
+
+1. DURATION: extended to Sep 2026 because the agentic rebuild, hardening,
+   observability, evaluation and deployment work landed then. Adjust if your
+   resume timeline needs different dates.
+
+2. "104 tests": accurate as of the final pre-push verification. If you add tests
+   later, either update the number or replace it with "a full test suite" so the
+   claim never goes stale.
+
+3. AWS DEPLOYMENT: the ECS Fargate task definitions, IAM policies, runbook and
+   the OIDC CI/CD pipeline are committed and validated, but have not been run
+   against a live AWS account yet. The wording above ("prepared", "shipped
+   CI/CD ... pipeline") is accurate for artifacts. Once you run the runbook end to
+   end, you can strengthen it to "deployed the mesh to AWS ECS Fargate with Cloud
+   Map service discovery and Secrets Manager".
+
+4. HONEST FRAMING FOR INTERVIEWS: model decisions are proven against scripted mock
+   policies plus a record-replay provider; a single credentialed live run converts
+   those into real-model regression fixtures. Say this if asked — it reads as
+   rigor, not as a gap.

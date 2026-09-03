@@ -17,7 +17,14 @@ PRICES = {
 }
 
 
-def price_for(model_id: str, in_tokens: int, out_tokens: int) -> float:
+# Bedrock prompt caching: cache reads bill at 10% of the input price, cache
+# writes at 125% (Anthropic models). Approximate; update with the rate card.
+CACHE_READ_FACTOR = 0.10
+CACHE_WRITE_FACTOR = 1.25
+
+
+def price_for(model_id: str, in_tokens: int, out_tokens: int,
+              cache_read_tokens: int = 0, cache_write_tokens: int = 0) -> float:
     key = "mock"
     if "haiku" in model_id:
         key = "haiku"
@@ -26,7 +33,9 @@ def price_for(model_id: str, in_tokens: int, out_tokens: int) -> float:
     elif "titan" in model_id or "embed" in model_id:
         key = "titan-embed"
     p = PRICES[key]
-    return (in_tokens / 1_000_000) * p["in"] + (out_tokens / 1_000_000) * p["out"]
+    return ((in_tokens / 1_000_000) * p["in"] + (out_tokens / 1_000_000) * p["out"]
+            + (cache_read_tokens / 1_000_000) * p["in"] * CACHE_READ_FACTOR
+            + (cache_write_tokens / 1_000_000) * p["in"] * CACHE_WRITE_FACTOR)
 
 
 @dataclass
@@ -34,6 +43,7 @@ class Usage:
     calls: int = 0
     in_tokens: int = 0
     out_tokens: int = 0
+    cache_read_tokens: int = 0   # prompt-cache hits (billed at a fraction)
     usd: float = 0.0
 
 
@@ -63,14 +73,16 @@ class CostTracker:
         return f"{self._ns}:session:{session}"
 
     def record(self, agent: str, model_id: str, in_tokens: int, out_tokens: int,
-               session: str = GLOBAL_SESSION) -> float:
-        usd = price_for(model_id, in_tokens, out_tokens)
+               session: str = GLOBAL_SESSION, cache_read_tokens: int = 0,
+               cache_write_tokens: int = 0) -> float:
+        usd = price_for(model_id, in_tokens, out_tokens, cache_read_tokens, cache_write_tokens)
         if self._redis is not None:
             pipe = self._redis.pipeline()
             base = f"{self._ns}:{agent}"
             pipe.hincrby(base, "calls", 1)
             pipe.hincrby(base, "in_tokens", in_tokens)
             pipe.hincrby(base, "out_tokens", out_tokens)
+            pipe.hincrby(base, "cache_read_tokens", cache_read_tokens)
             pipe.hincrbyfloat(base, "usd", usd)
             pipe.hincrbyfloat(self._skey(session), "usd", usd)
             pipe.expire(self._skey(session), self._ttl)  # rolling window
@@ -81,6 +93,7 @@ class CostTracker:
                 u.calls += 1
                 u.in_tokens += in_tokens
                 u.out_tokens += out_tokens
+                u.cache_read_tokens += cache_read_tokens
                 u.usd += usd
                 self._sessions[session] = self._sessions.get(session, 0.0) + usd
         return usd
@@ -106,12 +119,15 @@ class CostTracker:
                 name = key.split(":", 1)[1] if isinstance(key, str) else key.decode().split(":", 1)[1]
                 if name.startswith("session:"):
                     continue  # session counters aren't agents
-                h = self._redis.hgetall(key)
-                g = (lambda k: h.get(k) or h.get(k.encode()) if h else None)
+                h = self._redis.hgetall(key) or {}
+
+                def g(k: str, h=h):
+                    return h.get(k) or h.get(k.encode())
                 out[name] = Usage(
                     calls=int(g("calls") or 0),
                     in_tokens=int(g("in_tokens") or 0),
                     out_tokens=int(g("out_tokens") or 0),
+                    cache_read_tokens=int(g("cache_read_tokens") or 0),
                     usd=float(g("usd") or 0.0),
                 )
             return out

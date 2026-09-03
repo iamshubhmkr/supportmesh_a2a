@@ -1,7 +1,7 @@
 # CLAUDE.md — SupportMesh
 ### Multi-Department Support Resolution via A2A + MCP · Standalone Portfolio Project
 
-> Operating manual for Claude Code. Read fully before writing any code. The "why" behind every decision lives in PROJECT_BIBLE.md. This project is **standalone** — it shares battle-tested *patterns* with the author's earlier projects (LLM client abstraction, caching discipline, eval rigor) but has zero code or runtime dependency on them.
+> Operating manual for Claude Code. Read fully before writing any code. The "why" behind every decision lives in PROJECT_BIBLE.ipynb. This project is **standalone** — it shares battle-tested *patterns* with the author's earlier projects (LLM client abstraction, caching discipline, eval rigor) but has zero code or runtime dependency on them.
 
 ---
 
@@ -63,7 +63,7 @@ Each agent = own FastAPI service + Dockerfile + Agent Card at `/.well-known/agen
 | Layer | Choice | Verified notes (June 2026) |
 |---|---|---|
 | Agent protocol | **`a2a-sdk==1.1.0`** (install extra: `a2a-sdk[fastapi]` — verified correct for 1.1.0) | v1.x is **protobuf-based** and differs from older 0.x tutorials. The old `A2AStarletteApplication` is GONE. Use `a2a.server.routes.add_a2a_routes_to_fastapi`, implement `a2a.server.agent_execution.AgentExecutor` (`execute`/`cancel`), handlers via `DefaultRequestHandler`. Client side: `a2a.client.ClientFactory` + `ClientConfig`. Task states: `TASK_STATE_{SUBMITTED, WORKING, INPUT_REQUIRED, COMPLETED, FAILED, CANCELED, REJECTED, AUTH_REQUIRED}`. **When unsure, read the installed package source — never guess from training data or blog posts.** |
-| Tool protocol | **`mcp==1.27.2`** (official SDK, FastMCP server class) | stdio transport locally; HTTP path documented in bible §7. |
+| Tool protocol | **`mcp==1.27.2`** (official SDK, FastMCP server class) | `MCP_MODE=inproc` (registry, tests) · `stdio` (subprocess) · `http` (Streamable HTTP; each MCP server is its own container in compose and holds the only mount of its DB). Agents discover tools via `list_tools` and the model chooses them; retries follow the server's annotations. |
 | Agent internals | **LangGraph** (3 agents) + plain boto3 (Knowledge) | |
 | LLM | **AWS Bedrock Converse API** via `shared/llm_client.py` | Haiku/Sonnet routing per §2. |
 | Service shell | **FastAPI** + uvicorn | health + card + A2A routes mounted together. |
@@ -79,7 +79,8 @@ Each agent = own FastAPI service + Dockerfile + Agent Card at `/.well-known/agen
 
 ```
 supportmesh/
-├── CLAUDE.md  PROJECT_BIBLE.md  README.md
+├── CLAUDE.md  PROJECT_BIBLE.ipynb  ROADMAP.ipynb  README.md
+├── docs/                        # the owner's study notebooks 00..09 (plain-language, one per kind); keep in sync via the docs-sync agent
 ├── .claude/                     # rules/, commands/, agents/, settings.json
 ├── docker-compose.yml  .env.example  Makefile
 ├── shared/                      # ONLY shared code — keep tiny

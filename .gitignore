@@ -7,3 +7,5 @@ data/*.db
 .venv/
 .venv-eval/
 evals/ragas_dataset.json
+data/index/
+evals/replay/

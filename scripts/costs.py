@@ -26,12 +26,13 @@ def main() -> int:
         print("[costs] no spend recorded yet.")
         return 0
 
-    print(f"{'agent':14}{'calls':>7}{'in_tok':>11}{'out_tok':>11}{'usd':>11}")
+    print(f"{'agent':14}{'calls':>7}{'in_tok':>11}{'out_tok':>11}{'cache_rd':>10}{'usd':>11}")
     total = 0.0
     for name, u in sorted(report.items()):
-        print(f"{name:14}{u.calls:>7}{u.in_tokens:>11}{u.out_tokens:>11}{u.usd:>11.4f}")
+        print(f"{name:14}{u.calls:>7}{u.in_tokens:>11}{u.out_tokens:>11}"
+              f"{u.cache_read_tokens:>10}{u.usd:>11.4f}")
         total += u.usd
-    print(f"{'TOTAL':14}{'':>7}{'':>11}{'':>11}{total:>11.4f}")
+    print(f"{'TOTAL':14}{'':>7}{'':>11}{'':>11}{'':>10}{total:>11.4f}")
     return 0
 
 

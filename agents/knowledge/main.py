@@ -4,4 +4,4 @@ from agents.knowledge.card import card
 from agents.knowledge.agent import handle
 
 init_tracing("knowledge-agent")
-app = make_app(card(), handle)
+app = make_app(card(), handle, department="knowledge")

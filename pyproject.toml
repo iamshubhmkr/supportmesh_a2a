@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [".venv", ".venv-eval", "docs", "data"]
+
+[tool.ruff.lint]
+# correctness-first: pyflakes + pycodestyle errors + bugbear-ish basics; style
+# nits stay out so the signal is real bugs (unused imports, undefined names...)
+select = ["E", "F", "B", "UP"]
+ignore = ["E501", "B008", "B904", "UP007", "UP035", "UP006"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B", "E731"]
+"evals/*" = ["E702", "E701"]

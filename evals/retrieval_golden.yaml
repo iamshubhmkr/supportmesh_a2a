@@ -1,0 +1,38 @@
+# Retrieval golden set for the Knowledge agent (Recall@k / MRR, $0, no judge).
+# Each item names the source document that must be retrieved and a phrase the
+# retrieved chunk must contain. Keyed on content, not chunk ids, so re-chunking
+# doesn't invalidate it.
+items:
+  - question: "how long do I have to return something?"
+    source: returns.md
+    phrase: "30 days"
+  - question: "when will my refund arrive?"
+    source: returns.md
+    phrase: "5-7 business days"
+  - question: "can I return opened earphone tips?"
+    source: returns.md
+    phrase: "non-returnable"
+  - question: "what do you need to refund a duplicate charge?"
+    source: returns.md
+    phrase: "last 4 digits"
+  - question: "which couriers do you ship with?"
+    source: shipping.md
+    phrase: "BlueDart"
+  - question: "how many days does standard delivery take?"
+    source: shipping.md
+    phrase: "3-5 business days"
+  - question: "when do I get a tracking number?"
+    source: shipping.md
+    phrase: "tracking number"
+  - question: "can I change my delivery address after shipping?"
+    source: shipping.md
+    phrase: "Address changes"
+  - question: "is liquid damage covered?"
+    source: warranty.md
+    phrase: "liquid damage"
+  - question: "how long is the warranty on electronics?"
+    source: warranty.md
+    phrase: "1-year"
+  - question: "what's needed to start a warranty claim?"
+    source: warranty.md
+    phrase: "warranty claim"

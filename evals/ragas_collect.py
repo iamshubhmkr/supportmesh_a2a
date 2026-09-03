@@ -5,7 +5,7 @@ which evals/ragas_score.py then scores in the isolated .venv-eval.
 
 WHY the split: ragas pins an old langchain that conflicts with the agents' langchain
 1.x stack (via langgraph 1.x), so the two can't share one environment. They
-communicate through the JSON file instead — see evals/README.md.
+communicate through the JSON file instead — see evals/README.ipynb.
 
 Runs at $0 under LLM_PROVIDER=mock (it just exercises retrieval + records answers);
 the scoring step is where the LLM judge (Bedrock) is needed.

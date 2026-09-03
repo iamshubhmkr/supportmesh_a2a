@@ -1,92 +1,76 @@
-"""Order Agent internals (LangGraph): parse order id -> track -> describe."""
+"""Order Agent internals: a ReAct tool-calling LangGraph over the Logistics MCP
+server. The model discovers `track_order` over MCP and decides to call it; the
+carrier lookup is annotated readOnlyHint, so the loop retries it with jitter on
+a transient blip and reports 'failed' cleanly when it stays down."""
 from __future__ import annotations
 
 import re
-from typing import TypedDict
-
-from langgraph.graph import StateGraph, START, END
 
 from shared.a2a_common import register_peer
-from shared.config import get_settings
-from shared.llm_client import LLMClient
+from shared.llm_client import LLMResponse, ToolCall, register_mock_policy
 from shared.schemas import DelegationResult
+from shared.tool_agent import (
+    REPORT_TOOL, ToolAgentSpec, ToolBackend, ahandle, build_tool_agent,
+    last_tool_result, user_text,
+)
 from agents.order import mcp_server as tools
 from agents.order.card import card as _card
 
-# stdio -> call the Order MCP server over the real protocol; inproc -> direct.
-_MCP_SERVER = "agents.order.mcp_server"
+_SYSTEM = (
+    "You are the Logistics department's order agent. Look up the order the customer "
+    "mentions with your tools and report its shipping status, carrier, tracking number "
+    "and ETA in one or two customer-facing sentences (mention the item). If the status "
+    "is 'packed', say it has not yet been handed to the carrier. If no order number is "
+    "present, report 'rejected'. If the lookup keeps failing, report 'failed' and say the "
+    "carrier system is temporarily unavailable. Always finish with report_outcome."
+)
 
+_SPEC = ToolAgentSpec(
+    agent="order",
+    system=_SYSTEM,
+    backend=ToolBackend(tools.mcp, "agents.order.mcp_server", "order_mcp_url"),
+    artifact_keys={"track_order": "order"},
+)
 
-class OState(TypedDict, total=False):
-    text: str
-    context_id: str
-    order_id: str
-    info: dict
-    result: DelegationResult
-
-
-def _track_order(order_id: str) -> dict:
-    if get_settings().mcp_mode == "stdio":
-        from shared import mcp_client
-        return mcp_client.call_tool(_MCP_SERVER, "track_order", {"order_id": order_id})
-    return tools.track_order_impl(order_id)
-
-
-def parse_order(state: OState) -> OState:
-    m = re.search(r"#?(\d{4,})", state["text"])
-    return {"order_id": m.group(1) if m else ""}
-
-
-def track(state: OState) -> OState:
-    if not state.get("order_id"):
-        return {"result": DelegationResult(
-            agent="order", state="rejected",
-            text="No order number found, so Logistics can't look anything up.")}
-    # WHY: the carrier lookup is an idempotent read, so retry it with jitter before
-    # giving up — a transient carrier blip shouldn't fail the customer's request.
-    from shared.resilience import retry
-    oid = state["order_id"]
-    try:
-        info = retry(lambda: _track_order(oid),
-                     attempts=get_settings().tool_retry_attempts)
-    except Exception as e:
-        return {"result": DelegationResult(
-            agent="order", state="failed",
-            text=f"The carrier system is temporarily unavailable ({e}). Please retry shortly.")}
-    if info.get("error"):
-        return {"result": DelegationResult(
-            agent="order", state="completed",
-            text=f"I couldn't find order #{state['order_id']} in our system.")}
-
-    llm = LLMClient(agent="order", session=state.get("context_id"))
-    status = info["status"]
-    facts = (f"Order {info['order_id']} ({info['item']}) status={status}, "
-             f"carrier={info.get('carrier')}, tracking={info.get('tracking')}, eta={info.get('eta')}.")
-    note = "Not yet handed to the carrier." if status == "packed" else ""
-    summary = llm.complete(
-        system="Summarize an order's shipping status for a customer in 1-2 sentences.",
-        messages=[{"role": "user", "text": facts + " " + note}],
-        tier="fast",
-    )
-    return {"info": info, "result": DelegationResult(
-        agent="order", state="completed", text=summary, artifact={"order": info})}
-
-
-def _build_graph():
-    g = StateGraph(OState)
-    g.add_node("parse_order", parse_order)
-    g.add_node("track", track)
-    g.add_edge(START, "parse_order")
-    g.add_edge("parse_order", "track")
-    g.add_edge("track", END)
-    return g.compile()
-
-
-_GRAPH = _build_graph()
+_GRAPH = build_tool_agent(_SPEC)  # stateless: no pause, so no checkpointer
 
 
 async def handle(text: str, context_id: str) -> DelegationResult:
-    return _GRAPH.invoke({"text": text, "context_id": context_id})["result"]
+    return await ahandle(_GRAPH, _SPEC, text, context_id)
 
 
+# ---- $0 stand-in for the model's tool decisions (LLM_PROVIDER=mock) ----------
+def _call(name: str, args: dict) -> LLMResponse:
+    return LLMResponse(tool_calls=[ToolCall(id=f"mock-{name}", name=name, arguments=args)])
+
+
+def _report(status: str, summary: str) -> LLMResponse:
+    return _call(REPORT_TOOL, {"status": status, "summary": summary})
+
+
+def _mock_policy(system: str, messages: list[dict], tools_) -> LLMResponse | None:
+    last = last_tool_result(messages)
+    if last is None:
+        m = re.search(r"#?(\d{4,})", user_text(messages))
+        if not m:
+            return _report("rejected", "No order number found, so Logistics can't look "
+                                       "anything up.")
+        return _call("track_order", {"order_id": m.group(1)})
+    name, info, err = last
+    if name != "track_order":
+        return None
+    if err:
+        return _report("failed", "The carrier system is temporarily unavailable, so I "
+                                 "can't fetch the shipment status right now. Please retry shortly.")
+    if info.get("error"):
+        return _report("completed", f"I couldn't find order #{info.get('order_id')} in our system.")
+    status = info["status"]
+    note = " It has not yet been handed to the carrier." if status == "packed" else ""
+    eta = f", ETA {info['eta']}" if info.get("eta") else ""
+    trk = f", tracking {info['tracking']}" if info.get("tracking") else ""
+    return _report("completed", f"Order {info['order_id']} ({info['item']}) is {status} "
+                                f"via {info.get('carrier')}{trk}{eta}.{note}")
+
+
+register_mock_policy("order", _mock_policy)
 register_peer("order", handle, _card())

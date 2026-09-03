@@ -19,11 +19,12 @@ def test_cosine_ranks_similar_text_higher():
     assert cosine(a, near) > cosine(a, far)
 
 
-def test_bedrock_retriever_cosine_plumbing_runs_offline():
-    # _BedrockRetriever uses EmbeddingsClient (mock vectors here) + cosine search
-    from agents.knowledge.rag import _BedrockRetriever, _load_docs
+def test_dense_index_cosine_plumbing_runs_offline(tmp_path):
+    # the Titan DenseIndex + hybrid retriever, driven by mock vectors here ($0)
+    from agents.knowledge.rag import DenseIndex, HybridRetriever, load_chunks
     from shared.config import get_settings
 
-    retriever = _BedrockRetriever(_load_docs(get_settings().docs_path))
-    hits = retriever.search("what is your return policy?", k=3)
+    chunks = load_chunks(get_settings().docs_path)
+    dense = DenseIndex(chunks, EmbeddingsClient(), str(tmp_path), "mock")
+    hits = HybridRetriever(chunks, dense).search("what is your return policy?", k=3)
     assert hits and all("source" in h and "score" in h for h in hits)
